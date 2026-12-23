@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -168,6 +169,9 @@ func (h *Handler) runIntelligenceCheck(parent context.Context, run database.Inte
 	credentialRejected := false
 	allAccepted := len(samples) == len(challenges) && len(samples) > 0
 	var inputTokens, outputTokens, reasoningTokens, cachedTokens int64
+	var responseModel string
+	var outputParts []string
+	var effectiveContext map[string]string
 	for _, s := range samples {
 		if s.CredentialRejected {
 			credentialRejected = true
@@ -186,6 +190,22 @@ func (h *Handler) runIntelligenceCheck(parent context.Context, run database.Inte
 		}
 		if !s.Accepted {
 			allAccepted = false
+		}
+		// samples are indexed by challenge index, so the first nonempty values
+		// keep the audit fields deterministic.
+		if responseModel == "" && s.ResponseModel != "" {
+			responseModel = s.ResponseModel
+		}
+		if text := strings.TrimSpace(s.Output); text != "" {
+			outputParts = append(outputParts, text)
+		}
+		if effectiveContext == nil {
+			for _, attempt := range s.Attempts {
+				if len(attempt.EffectiveContext) > 0 {
+					effectiveContext = copyStringMap(attempt.EffectiveContext)
+					break
+				}
+			}
 		}
 		inputTokens += s.InputTokens
 		outputTokens += s.OutputTokens
@@ -206,9 +226,13 @@ func (h *Handler) runIntelligenceCheck(parent context.Context, run database.Inte
 		Error:              fatalError,
 		Complete:           allAccepted && fatalError == "",
 		DurationMS:         time.Since(started).Milliseconds(),
+		Output:             strings.Join(outputParts, "\n\n"),
+		ResponseModel:      responseModel,
 		InputTokens:        inputTokens,
 		OutputTokens:       outputTokens,
 		ReasoningTokens:    reasoningTokens,
+		CachedTokens:       cachedTokens,
+		EffectiveContext:   effectiveContext,
 		Challenges:         challenges,
 		Samples:            samples,
 	}
@@ -275,6 +299,7 @@ func (h *Handler) runIntelligenceSample(ctx context.Context, account *auth.Accou
 			Accepted: accepted, ResponseModel: execution.ResponseModel, Error: execution.Error,
 			InputTokens: int64(execution.InputTokens), OutputTokens: int64(execution.OutputTokens),
 			ReasoningTokens: int64(execution.ReasoningTokens), CachedTokens: int64(execution.CachedTokens),
+			EffectiveContext: copyStringMap(execution.EffectiveContext),
 		}
 		switch {
 		case execution.Interrupted:
@@ -354,4 +379,15 @@ func (h *Handler) runIntelligenceSample(ctx context.Context, account *auth.Accou
 		}
 	}
 	return result
+}
+
+func copyStringMap(source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return nil
+	}
+	copied := make(map[string]string, len(source))
+	for key, value := range source {
+		copied[key] = value
+	}
+	return copied
 }

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/codex2api/internal/lmfpd"
@@ -44,6 +45,16 @@ func TestIntelligenceRunnerGradesByConfidenceThreshold(t *testing.T) {
 				if !sample.Accepted || sample.State != "complete" || sample.ParsedNumbers < sample.MinimumNumbers || sample.MinimumNumbers != lmfpd.MinimumNumbers(300) || len(sample.Attempts) != 1 {
 					t.Fatalf("sample %d=%+v", i, sample)
 				}
+				if attempt := sample.Attempts[0]; len(attempt.EffectiveContext) == 0 || attempt.EffectiveContext["attempts"] != "1" {
+					t.Fatalf("sample %d attempt missing effective context: %+v", i, attempt)
+				}
+			}
+			wantOutput := strings.Join([]string{intelligenceFingerprintReply, intelligenceFingerprintReply, intelligenceFingerprintReply}, "\n\n")
+			if run.Output != wantOutput || run.ResponseModel != "gpt-5.4" || run.CachedTokens != 6 {
+				t.Fatalf("top-level audit fields: output_len=%d response_model=%q cached_tokens=%d", len(run.Output), run.ResponseModel, run.CachedTokens)
+			}
+			if len(run.EffectiveContext) == 0 || run.EffectiveContext["attempts"] != "1" || run.EffectiveContext["transport"] != "http" || run.EffectiveContext["proxy"] != "direct" {
+				t.Fatalf("missing top-level effective context: %v", run.EffectiveContext)
 			}
 			if run.Prediction != "gpt-6-astra" || run.Probability == nil || *run.Probability != tc.probability {
 				t.Fatalf("summary fields: prediction=%q probability=%v", run.Prediction, run.Probability)

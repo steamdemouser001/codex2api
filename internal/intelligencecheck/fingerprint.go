@@ -38,8 +38,9 @@ type SampleAttempt struct {
 	Error          string `json:"error,omitempty"`
 	InputTokens    int64  `json:"input_tokens,omitempty"`
 	OutputTokens   int64  `json:"output_tokens,omitempty"`
-	ReasoningTokens int64 `json:"reasoning_tokens,omitempty"`
-	CachedTokens   int64  `json:"cached_tokens,omitempty"`
+	ReasoningTokens  int64             `json:"reasoning_tokens,omitempty"`
+	CachedTokens     int64             `json:"cached_tokens,omitempty"`
+	EffectiveContext map[string]string `json:"effective_context,omitempty"`
 }
 
 // SampleResult is the settled result for one challenge, matching the dubias

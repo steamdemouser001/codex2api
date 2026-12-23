@@ -416,7 +416,7 @@ func (db *DB) FinishIntelligenceCheck(ctx context.Context, id int64, owner strin
 			return nil
 		}
 		r.Observation = o
-		grade := ic.Evaluate(o, s.ConfidenceThreshold)
+		grade := ic.Evaluate(o, r.Settings.ConfidenceThreshold)
 		r.AnswerPassed = grade.AnswerPassed
 		r.LatencyPassed = grade.LatencyPassed
 		r.Error = grade.Error

@@ -188,7 +188,7 @@ func TestIntelligenceCheckClaudeSnapshotEffort(t *testing.T) {
 		t.Fatal(run, e)
 	}
 }
-func TestIntelligenceCheckQuestionRotationAfterDisablingEarlierQuestion(t *testing.T) {
+func TestIntelligenceCheckLegacyQuestionsIgnoredWithoutEnabledQuestions(t *testing.T) {
 	// Legacy question settings remain accepted but no longer select or rotate prompts.
 	db := intelligenceDB(t)
 	ctx := context.Background()
@@ -213,8 +213,8 @@ func TestIntelligenceCheckQuestionRotationAfterDisablingEarlierQuestion(t *testi
 		if run.Question.ID != "" || len(run.Settings.Questions) != 0 {
 			t.Fatalf("legacy question remained active: %+v", run.Question)
 		}
-		if run.Status != "normal" {
-			t.Fatalf("run without enabled questions did not complete: %s", run.Status)
+		if run.Status != "normal" || run.Prediction != "gpt-6-astra" || run.Decision != "scored" || run.CompletedAt == nil {
+			t.Fatalf("run without enabled questions did not complete: status=%s prediction=%s decision=%s", run.Status, run.Prediction, run.Decision)
 		}
 	}
 }

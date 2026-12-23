@@ -237,6 +237,7 @@ type Observation struct {
 	InputTokens        int64             `json:"input_tokens"`
 	OutputTokens       int64             `json:"output_tokens"`
 	ReasoningTokens    int64             `json:"reasoning_tokens"`
+	CachedTokens       int64             `json:"cached_tokens"`
 	ResponseModel      string            `json:"response_model"`
 	EffectiveContext   map[string]string `json:"effective_context,omitempty"`
 	// Fingerprint check results (dubias mechanism).

@@ -86,7 +86,11 @@ func intelligenceRun(t *testing.T, db *DB, id int64, now time.Time, out string) 
 	if e != nil || !ok {
 		t.Fatalf("finish %v %v", ok, e)
 	}
-	return run
+	finished, e := db.GetIntelligenceCheckRun(ctx, run.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return &finished
 }
 func TestIntelligenceCheckSettingsAndMigration(t *testing.T) {
 	db := intelligenceDB(t)
@@ -165,16 +169,22 @@ func TestIntelligenceCheckClaimDedupLeaseAndRetention(t *testing.T) {
 	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "wrong", ic.Observation{Complete: true, Output: "21"}, now); e != nil || ok {
 		t.Fatal(ok, e)
 	}
-	now = now.Add(220 * time.Second)
+	// Claim extends the lease to the run budget (all samples plus retries).
+	now = now.Add(time.Duration(ic.RunLeaseSeconds(r.Settings)+2) * time.Second)
 	n, e := db.ExpireIntelligenceCheckLeases(ctx, now.Add(2*time.Second))
 	if e != nil || n != 1 {
 		t.Fatal(n, e)
 	}
+	expired, e := db.GetIntelligenceCheckRun(ctx, r.ID)
+	if e != nil || expired.Status != "interrupted" {
+		t.Fatal(expired.Status, e)
+	}
+	expiredID := r.ID
 	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("21"), now.Add(3*time.Second)); e != nil || ok {
 		t.Fatal(ok, e)
 	}
 	r, e = db.ClaimIntelligenceCheck(ctx, "worker", now.Add(3*time.Second), time.Minute)
-	if e != nil || r == nil {
+	if e != nil || r == nil || r.ID == expiredID {
 		t.Fatal(r, e)
 	}
 	if e = db.RequeueIntelligenceCheck(ctx, r.ID, "worker", now.Add(3*time.Second)); e != nil {
@@ -200,6 +210,42 @@ func TestIntelligenceCheckClaimDedupLeaseAndRetention(t *testing.T) {
 	runs, total, e := db.ListIntelligenceCheckRuns(ctx, IntelligenceCheckRunFilter{AccountID: a})
 	if e != nil || total != 2 || len(runs) != 2 || runs[0].Prediction != "gpt-6-astra" || runs[0].DurationMS != 1 {
 		t.Fatal(runs, total, e)
+	}
+}
+func TestIntelligenceCheckFinishUsesClaimedConfidenceThreshold(t *testing.T) {
+	db := intelligenceDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	id := intelligenceAccount(t, db)
+	s, e := db.GetIntelligenceCheckSettings(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.ConfidenceThreshold = 0.6
+	s, e = db.SaveIntelligenceCheckSettings(ctx, s)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ids, e := db.EnqueueIntelligenceChecks(ctx, []int64{id}, now)
+	if e != nil || len(ids) != 1 {
+		t.Fatal(ids, e)
+	}
+	run, e := db.ClaimIntelligenceCheck(ctx, "worker", now, time.Minute)
+	if e != nil || run == nil || run.ConfigRevision != s.Revision || run.Settings.ConfidenceThreshold != 0.6 {
+		t.Fatalf("claim=%+v %v", run, e)
+	}
+	// Raising the threshold mid-run must not regrade the already claimed snapshot.
+	s.ConfidenceThreshold = 0.99
+	if s, e = db.SaveIntelligenceCheckSettings(ctx, s); e != nil {
+		t.Fatal(e)
+	}
+	// This observation scores 0.95: normal at the claimed 0.6, degraded at 0.99.
+	if ok, e := db.FinishIntelligenceCheck(ctx, run.ID, "worker", fingerprintedObservation("21"), now.Add(time.Second)); e != nil || !ok {
+		t.Fatal(ok, e)
+	}
+	stored, e := db.GetIntelligenceCheckRun(ctx, ids[0])
+	if e != nil || stored.Status != "normal" || stored.Settings.ConfidenceThreshold != 0.6 {
+		t.Fatal(stored.Status, stored.Settings.ConfidenceThreshold, e)
 	}
 }
 func TestIntelligenceCheckOwnershipManualAndConfig(t *testing.T) {
@@ -371,7 +417,7 @@ func TestIntelligenceCheckPostgres(t *testing.T) {
 	}
 	t.Run("repeated_enable", TestIntelligenceCheckRepeatedEnablePreservesDue)
 	t.Run("stale_automatic", TestIntelligenceCheckStaleAutomaticTiming)
-	for name, run := range map[string]func(*testing.T){"source_backlog": TestIntelligenceChannelSwitchesClaimBacklog, "source_models": TestIntelligenceChannelSwitchesModelsRefreshAndClear, "source_precedence": TestIntelligenceChannelSwitchesSourcePrecedence, "source_auth_fence": TestIntelligenceChannelSwitchesAntigravityCredentialFence, "source_switches": TestIntelligenceChannelSwitchesFilterBeforeLimitAndClaim, "source_legacy": TestIntelligenceChannelSwitchesLegacySaveAndManualOverride, "source_defaults": TestIntelligenceChannelSwitchesNewAccountDefaults, "source_target": TestIntelligenceChannelSwitchesDisabledSourceDoesNotConflictWithTarget, "adaptive_lifecycle": TestIntelligenceCheckAdaptiveLifecycle, "adaptive_credentials": TestIntelligenceCheckAdaptiveCredentialFence, "adaptive_legacy": TestIntelligenceCheckAdaptiveLegacySettings, "new_defaults": TestIntelligenceCheckNewAccountDefaults, "concurrent_defaults": TestIntelligenceCheckNewAccountConcurrentSettings, "default_upgrade": TestIntelligenceCheckDefaultTriggerUpgrade, "conflict_batches": TestIntelligenceCheckTargetConflictBatches, "missing_default_target": TestIntelligenceCheckNewAccountWithMissingTarget, "settings": TestIntelligenceCheckSettingsAndMigration, "claims": TestIntelligenceCheckClaimDedupLeaseAndRetention, "ownership": TestIntelligenceCheckOwnershipManualAndConfig, "groups": TestIntelligenceCheckRestoreSurvivingGroups, "metadata": TestIntelligenceCheckSchedulerMetadataManualOverride, "due": TestIntelligenceCheckDueFiltersBarsAndDisabledPause, "queue": TestIntelligenceCheckDisabledAutomaticQueueDoesNotBlockManual, "stale_expiry": TestIntelligenceCheckExpiredOldConfigDoesNotOverwriteNewState, "promote": TestIntelligenceCheckManualPromotesExistingAutomaticQueue, "manual_groups": TestIntelligenceCheckManualGroupOwnershipIntents, "targets": TestIntelligenceCheckTargetCompatibilityPreflight, "claude_effort": TestIntelligenceCheckClaudeSnapshotEffort, "rotation": TestIntelligenceCheckQuestionRotationAfterDisablingEarlierQuestion, "restore_channel": TestIntelligenceCheckRestoreSkipsChangedGroupChannel, "pending_recovery": TestIntelligenceCheckPendingRecoveryIgnoresNewTargetRemoval, "invalid_claim": TestIntelligenceCheckClaimRejectsRemovedTargetBeforeSending, "legacy_groups": TestIntelligenceCheckRestorePreservesUnchangedLegacyMixedGroup, "snapshot_size": TestIntelligenceCheckRunSnapshotOmitsUnrelatedQuestionBank, "claim_refresh": TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots, "bars_alloc": TestIntelligenceCheckBarsAvoidHistoryBodyAllocations, "bars_active": TestIntelligenceCheckBarsTrackActiveRun, "bars_disabled_automatic": TestIntelligenceCheckBarsAllowManualAfterDisablingAutomatic, "disabled_account": TestIntelligenceCheckAutomaticSkipsManuallyDisabledAccounts, "quota_hold": TestIntelligenceCheckQuotaHoldPostponesAutomaticChecks, "quota_hold_bar": TestIntelligenceCheckQuotaHoldBarFollowsAutomaticChecks} {
+	for name, run := range map[string]func(*testing.T){"source_backlog": TestIntelligenceChannelSwitchesClaimBacklog, "source_models": TestIntelligenceChannelSwitchesModelsRefreshAndClear, "source_precedence": TestIntelligenceChannelSwitchesSourcePrecedence, "source_auth_fence": TestIntelligenceChannelSwitchesAntigravityCredentialFence, "source_switches": TestIntelligenceChannelSwitchesFilterBeforeLimitAndClaim, "source_legacy": TestIntelligenceChannelSwitchesLegacySaveAndManualOverride, "source_defaults": TestIntelligenceChannelSwitchesNewAccountDefaults, "source_target": TestIntelligenceChannelSwitchesDisabledSourceDoesNotConflictWithTarget, "adaptive_lifecycle": TestIntelligenceCheckAdaptiveLifecycle, "adaptive_credentials": TestIntelligenceCheckAdaptiveCredentialFence, "adaptive_legacy": TestIntelligenceCheckAdaptiveLegacySettings, "new_defaults": TestIntelligenceCheckNewAccountDefaults, "concurrent_defaults": TestIntelligenceCheckNewAccountConcurrentSettings, "default_upgrade": TestIntelligenceCheckDefaultTriggerUpgrade, "conflict_batches": TestIntelligenceCheckTargetConflictBatches, "missing_default_target": TestIntelligenceCheckNewAccountWithMissingTarget, "settings": TestIntelligenceCheckSettingsAndMigration, "claims": TestIntelligenceCheckClaimDedupLeaseAndRetention, "ownership": TestIntelligenceCheckOwnershipManualAndConfig, "groups": TestIntelligenceCheckRestoreSurvivingGroups, "metadata": TestIntelligenceCheckSchedulerMetadataManualOverride, "due": TestIntelligenceCheckDueFiltersBarsAndDisabledPause, "queue": TestIntelligenceCheckDisabledAutomaticQueueDoesNotBlockManual, "stale_expiry": TestIntelligenceCheckExpiredOldConfigDoesNotOverwriteNewState, "promote": TestIntelligenceCheckManualPromotesExistingAutomaticQueue, "manual_groups": TestIntelligenceCheckManualGroupOwnershipIntents, "targets": TestIntelligenceCheckTargetCompatibilityPreflight, "claude_effort": TestIntelligenceCheckClaudeSnapshotEffort, "legacy_questions": TestIntelligenceCheckLegacyQuestionsIgnoredWithoutEnabledQuestions, "threshold_snapshot": TestIntelligenceCheckFinishUsesClaimedConfidenceThreshold, "restore_channel": TestIntelligenceCheckRestoreSkipsChangedGroupChannel, "pending_recovery": TestIntelligenceCheckPendingRecoveryIgnoresNewTargetRemoval, "invalid_claim": TestIntelligenceCheckClaimRejectsRemovedTargetBeforeSending, "legacy_groups": TestIntelligenceCheckRestorePreservesUnchangedLegacyMixedGroup, "snapshot_size": TestIntelligenceCheckRunSnapshotOmitsUnrelatedQuestionBank, "claim_refresh": TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots, "bars_alloc": TestIntelligenceCheckBarsAvoidHistoryBodyAllocations, "bars_active": TestIntelligenceCheckBarsTrackActiveRun, "bars_disabled_automatic": TestIntelligenceCheckBarsAllowManualAfterDisablingAutomatic, "disabled_account": TestIntelligenceCheckAutomaticSkipsManuallyDisabledAccounts, "quota_hold": TestIntelligenceCheckQuotaHoldPostponesAutomaticChecks, "quota_hold_bar": TestIntelligenceCheckQuotaHoldBarFollowsAutomaticChecks} {
 		t.Run(name, run)
 	}
 }

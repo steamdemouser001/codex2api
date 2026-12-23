@@ -86,7 +86,7 @@ var intelligenceFingerprintReply = func() string {
 	return strings.Join(parts, ", ")
 }()
 
-var intelligenceFingerprintSuccess = `{"type":"response.completed","response":{"status":"completed","model":"gpt-5.4","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + intelligenceFingerprintReply + `"}]}],"usage":{"input_tokens":4,"output_tokens":320}}}`
+var intelligenceFingerprintSuccess = `{"type":"response.completed","response":{"status":"completed","model":"gpt-5.4","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + intelligenceFingerprintReply + `"}]}],"usage":{"input_tokens":4,"output_tokens":320,"input_tokens_details":{"cached_tokens":2}}}}`
 
 func fakeDetectorProvider(detector *fakeFingerprintDetector) func(context.Context) (ic.Detector, error) {
 	return func(context.Context) (ic.Detector, error) { return detector, nil }
