@@ -81,6 +81,7 @@ func TestManagerSyncBackendFailureCompensatesRuntimeAndState(t *testing.T) {
 		PortBase:  18101,
 		PortCount: 4,
 	}, backend)
+	installSteppingClock(manager)
 	if _, err := manager.Sync(context.Background()); err != nil {
 		t.Fatalf("initial Sync: %v", err)
 	}
@@ -137,6 +138,9 @@ func TestManagerSyncBackendFailureCompensatesRuntimeAndState(t *testing.T) {
 	}
 	if string(newState) == string(oldState) {
 		t.Fatal("state not updated after retry success")
+	}
+	if status := manager.Status(); status.LastSuccessAt == oldStatus.LastSuccessAt || status.LastError != "" {
+		t.Fatalf("status did not converge after retry: old=%+v new=%+v", oldStatus, status)
 	}
 }
 
@@ -224,6 +228,7 @@ func TestManagerSyncBackendRefreshFailureKeepsNewRuntimeAndState(t *testing.T) {
 		PortBase:  18101,
 		PortCount: 4,
 	}, backend)
+	installSteppingClock(manager)
 	if _, err := manager.Sync(context.Background()); err != nil {
 		t.Fatalf("initial Sync: %v", err)
 	}

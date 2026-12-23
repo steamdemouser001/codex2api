@@ -243,6 +243,17 @@ func (b *captureBackend) snapshot() (int, []Node) {
 	return b.calls, append([]Node(nil), b.nodes...)
 }
 
+// installSteppingClock 注入确定性且每次调用递增 1 分钟的时钟，避免秒级 RFC3339
+// 时间戳在同一秒内相等造成测试 flaky。
+func installSteppingClock(manager *Manager) {
+	steps := 0
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager.now = func() time.Time {
+		steps++
+		return base.Add(time.Duration(steps) * time.Minute)
+	}
+}
+
 func writeBaseConfig(t *testing.T, dir, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, BaseConfigName), []byte(content), 0o644); err != nil {
@@ -444,7 +455,7 @@ func TestBuildRuntimeConfigMergesExistingSections(t *testing.T) {
 		"    use:",
 		"      - \"sub\"",
 		"    filter: " + yamlQuote("^US$"),
-		"  - name: \"old\"",
+		"  - name: old",
 	} {
 		if !strings.Contains(out, needle) {
 			t.Fatalf("runtime config missing %q:\n%s", needle, out)
@@ -485,6 +496,9 @@ func TestBuildRuntimeConfigMergesExistingSections(t *testing.T) {
 	}
 	if doc.ProxyGroups[0].Name != "existing" {
 		t.Fatalf("existing group order changed: %+v", doc.ProxyGroups)
+	}
+	if doc.Listeners[0].Name != "old" {
+		t.Fatalf("existing listener changed: %+v", doc.Listeners[0])
 	}
 	if doc.Listeners[1].Name != ListenerName(18101) || doc.Listeners[1].Proxy != NodeGroupName("i::HK 1.0 (a+b)") {
 		t.Fatalf("listener 1 = %+v", doc.Listeners[1])
@@ -757,6 +771,7 @@ func TestManagerSyncReloadFailureRollsBackRuntime(t *testing.T) {
 	writeBaseConfig(t, dir, simpleBaseConfig)
 	backend := &captureBackend{counts: SyncCounts{Inserted: 1}}
 	manager := NewManager(Config{APIURL: fake.server.URL, Secret: "test-secret", SharedDir: dir, ProxyHost: "mihomo"}, backend)
+	installSteppingClock(manager)
 	if _, err := manager.Sync(context.Background()); err != nil {
 		t.Fatalf("initial Sync: %v", err)
 	}
@@ -825,6 +840,7 @@ func TestManagerSyncAPIFailurePreservesExistingData(t *testing.T) {
 	writeBaseConfig(t, dir, simpleBaseConfig)
 	backend := &captureBackend{counts: SyncCounts{Inserted: 1}}
 	manager := NewManager(Config{APIURL: fake.server.URL, Secret: "test-secret", SharedDir: dir, ProxyHost: "mihomo"}, backend)
+	installSteppingClock(manager)
 	if _, err := manager.Sync(context.Background()); err != nil {
 		t.Fatalf("initial Sync: %v", err)
 	}

@@ -23,6 +23,7 @@ func TestManagerSyncZeroNodesProtectsExistingState(t *testing.T) {
 		PortBase:  18101,
 		PortCount: 4,
 	}, backend)
+	installSteppingClock(manager)
 	if _, err := manager.Sync(context.Background()); err != nil {
 		t.Fatalf("initial Sync: %v", err)
 	}
