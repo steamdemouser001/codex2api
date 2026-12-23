@@ -55,10 +55,9 @@ type Settings struct {
 	// ConfidenceThreshold is the dubias closed-set probability required for a
 	// normal result. Older settings without the field inherit the default.
 	ConfidenceThreshold float64 `json:"confidence_threshold"`
-	// Questions and JudgeMode are retained for older API clients and stored
-	// settings, but the fingerprint check no longer uses them.
+	// Questions is retained for older API clients and stored settings, but the
+	// fingerprint check no longer uses the legacy question bank.
 	Questions []Question `json:"questions"`
-	JudgeMode string     `json:"judge_mode"`
 }
 
 // UnmarshalJSON distinguishes an explicitly cleared model from an older client's omitted field.

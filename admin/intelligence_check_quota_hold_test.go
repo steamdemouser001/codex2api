@@ -24,6 +24,7 @@ type intelligenceHoldFixture struct {
 	id       int64
 	requests atomic.Int32
 	status   atomic.Int32
+	detector *fakeFingerprintDetector
 }
 
 // newIntelligenceHoldFixture enrolls one account in automatic checks against a
@@ -64,7 +65,8 @@ func newIntelligenceHoldFixture(t *testing.T) *intelligenceHoldFixture {
 		t.Fatal(err)
 	}
 	f.h = &Handler{store: f.store, db: f.db}
-	f.h.intelligenceDetector = fakeDetectorProvider(newFakeFingerprintDetector(0.95))
+	f.detector = newFakeFingerprintDetector(0.95)
+	f.h.intelligenceDetector = fakeDetectorProvider(f.detector)
 	return f
 }
 
