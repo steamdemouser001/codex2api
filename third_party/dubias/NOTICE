@@ -1,0 +1,11 @@
+dubias (lmfpd)
+Copyright (c) 2026 xqy2006
+https://github.com/Ikaleio/dubias
+
+This repository vendors the Go SDK (sdk/go) of dubias as internal/lmfpd,
+pinned to upstream commit 567fb2bf8c381a30f5871a7311babc1530cb7492, including
+its embedded challenge templates. The upstream work is licensed under the MIT
+License. See LICENSE in this directory.
+
+Reference data is not bundled; it is downloaded at runtime from the upstream
+data sources or loaded from DUBIAS_DATA_DIR.
