@@ -13,7 +13,17 @@ import {
 import { api } from '../api'
 import { refreshIntelligenceBars } from '../hooks/useIntelligenceBars'
 import {
+  formatConfidence,
+  formatIntelligenceDurationMs,
   intelligenceColor,
+  intelligenceDecisionLabel,
+  intelligenceRunDecision,
+  intelligenceRunFamilyName,
+  intelligenceRunOutput,
+  intelligenceRunProbability,
+  intelligenceRunPredictionID,
+  intelligenceRunPredictionName,
+  intelligenceRunThreshold,
   intelligenceScheduleLabel,
   intelligenceStatusLabel,
   type IntelligenceBar,
@@ -34,19 +44,38 @@ import {
   DialogTitle,
 } from './ui/dialog'
 import IntelligenceRunDialog from './IntelligenceRunDialog'
+import {
+  IntelligenceAnalysisDetails,
+  IntelligenceSamplesDetails,
+  ThresholdBadge,
+} from './IntelligenceFingerprintDetails'
 
 function verdict(run: IntelligenceRun, t: TFunction) {
   if (run.status === 'queued' || run.status === 'running') return intelligenceStatusLabel(run.status, t)
   if (run.status === 'error') return t('intelligenceCheck.historyDialog.verdictError')
   if (run.status === 'interrupted') return t('intelligenceCheck.historyDialog.verdictInterrupted')
-  const checks = []
-  if (run.judge_mode !== 'latency') {
-    checks.push(run.answer_passed ? t('intelligenceCheck.historyDialog.verdictAnswerPass') : t('intelligenceCheck.historyDialog.verdictAnswerFail'))
+  const decision = intelligenceRunDecision(run)
+  const probability = intelligenceRunProbability(run)
+  const threshold = intelligenceRunThreshold(run)
+  if (decision === 'scored') {
+    if (probability === null) return t('intelligenceCheck.historyDialog.verdictConfidenceUnavailable')
+    const passed = probability >= threshold
+    return t(
+      passed
+        ? 'intelligenceCheck.historyDialog.verdictConfidencePass'
+        : 'intelligenceCheck.historyDialog.verdictConfidenceFail',
+      {
+        confidence: formatConfidence(probability),
+        threshold: formatConfidence(threshold),
+      },
+    )
   }
-  if (run.judge_mode !== 'answer') {
-    checks.push(run.latency_passed ? t('intelligenceCheck.historyDialog.verdictLatencyPass') : t('intelligenceCheck.historyDialog.verdictLatencyFail'))
+  if (decision) {
+    return t('intelligenceCheck.historyDialog.verdictDecision', {
+      decision: intelligenceDecisionLabel(decision, t),
+    })
   }
-  return checks.join(t('intelligenceCheck.historyDialog.verdictSeparator'))
+  return t('intelligenceCheck.historyDialog.verdictConfidenceUnavailable')
 }
 
 function statusTone(status: IntelligenceStatus): ValuePillTone {
@@ -281,9 +310,21 @@ export default function AccountIntelligenceHistoryDialog({
               .sort((a, b) => b.id - a.id)
               .map((run) => {
                 const durationMs = run.duration_ms ?? 0
-                const thresholdMs = run.question.max_duration_ms || 1
-                const ratio = Math.min(100, Math.round((durationMs / thresholdMs) * 100))
-                const latencyOver = durationMs >= thresholdMs
+                const probability = intelligenceRunProbability(run)
+                const threshold = intelligenceRunThreshold(run)
+                const decision = intelligenceRunDecision(run)
+                const predictionName = intelligenceRunPredictionName(run)
+                const predictionID = intelligenceRunPredictionID(run)
+                const familyName = intelligenceRunFamilyName(run)
+                const outputText = intelligenceRunOutput(run)
+                const tokenValues = [
+                  run.input_tokens ?? 0,
+                  run.output_tokens ?? 0,
+                  run.reasoning_tokens ?? 0,
+                ]
+                const cachedTokens = run.cached_tokens ?? 0
+                const hasTokens =
+                  tokenValues.some((value) => value > 0) || cachedTokens > 0
 
                 return (
                   <article
@@ -327,42 +368,75 @@ export default function AccountIntelligenceHistoryDialog({
                     </div>
 
                     <div className="grid gap-2 rounded-lg border border-border/65 bg-muted/25 px-3 py-2 text-xs sm:grid-cols-2">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
-                        <span className="break-all">
-                          {t('intelligenceCheck.historyDialog.questionLabel')}
-                          <strong className="font-medium text-foreground">{run.question.name}</strong>
-                        </span>
-                        <span className="break-all font-mono">
-                          {t('intelligenceCheck.historyDialog.modelLabel')}
-                          {run.model}
-                          {run.reasoning_effort ? ` · ${run.reasoning_effort}` : ''}
-                        </span>
-                      </div>
-                      <div className="flex flex-col justify-center gap-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                          <span className="text-muted-foreground">
-                            {t('intelligenceCheck.historyDialog.durationLabel', {
-                              actual: (durationMs / 1000).toFixed(2),
-                              threshold: (thresholdMs / 1000).toFixed(2),
-                            })}
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                          <span className="break-all">
+                            {t('intelligenceCheck.historyDialog.predictionLabel')}
+                            <strong className="font-medium text-foreground">
+                              {predictionName || '—'}
+                            </strong>
+                            {predictionID && predictionID !== predictionName ? (
+                              <span className="ml-1.5 font-mono text-[11px]">
+                                {predictionID}
+                              </span>
+                            ) : null}
                           </span>
-                          <span
-                            className={cn(
-                              'font-mono font-medium',
-                              latencyOver ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400',
-                            )}
-                          >
-                            {ratio}%
+                          {familyName && (
+                            <span className="break-all">
+                              {t('intelligenceCheck.historyDialog.familyLabel')}
+                              <strong className="font-medium text-foreground">
+                                {familyName}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                          <span className="break-all font-mono">
+                            {t('intelligenceCheck.historyDialog.modelLabel')}
+                            {run.model}
+                            {run.reasoning_effort ? ` · ${run.reasoning_effort}` : ''}
+                          </span>
+                          {run.response_model && (
+                            <span className="break-all font-mono">
+                              {t('intelligenceCheck.historyDialog.responseModelLabel')}
+                              {run.response_model}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex min-w-0 flex-col justify-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                            {t('intelligenceCheck.historyDialog.confidenceLabel')}
+                            <strong className="font-mono text-xs font-medium text-foreground">
+                              {formatConfidence(probability)}
+                            </strong>
+                          </span>
+                          <ThresholdBadge
+                            probability={probability}
+                            threshold={threshold}
+                            t={t}
+                          />
+                          <span className="text-muted-foreground">
+                            {t('intelligenceCheck.historyDialog.decisionLabel')}
+                            <strong className="font-medium text-foreground">
+                              {intelligenceDecisionLabel(decision, t)}
+                            </strong>
                           </span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                          <div
-                            className={cn(
-                              'h-full rounded-full transition-all',
-                              latencyOver ? 'bg-destructive' : 'bg-emerald-500',
-                            )}
-                            style={{ width: `${Math.max(4, ratio)}%` }}
-                          />
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                          <span className="tabular-nums">
+                            {t('intelligenceCheck.historyDialog.durationText', {
+                              duration: formatIntelligenceDurationMs(durationMs, t),
+                            })}
+                          </span>
+                          {hasTokens && (
+                            <span className="tabular-nums">
+                              {t('intelligenceCheck.historyDialog.tokensLabel')}
+                              {tokenValues.join(' / ')}
+                              {cachedTokens ? ` / ${cachedTokens}` : ''}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -372,23 +446,20 @@ export default function AccountIntelligenceHistoryDialog({
                         {t('intelligenceCheck.historyDialog.verdictPrefix')}
                         <span className="font-medium">{verdict(run, t)}</span>
                       </p>
-                      <p className="break-words text-muted-foreground">
-                        {t('intelligenceCheck.historyDialog.expectedPrefix')}
-                        <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-primary">
-                          {run.question.expected_answer}
-                        </code>
-                      </p>
                     </div>
+
+                    <IntelligenceSamplesDetails run={run} t={t} compact />
+                    <IntelligenceAnalysisDetails run={run} t={t} compact />
 
                     <div>
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <p className="text-xs font-medium text-muted-foreground">
                           {t('intelligenceCheck.historyDialog.actualOutput')}
                         </p>
-                        <CopyOutputButton text={run.output} t={t} />
+                        <CopyOutputButton text={outputText} t={t} />
                       </div>
                       <pre className="max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-lg border border-border/65 bg-muted/35 p-3 font-sans text-sm [overflow-wrap:anywhere]">
-                        {run.output || t('intelligenceCheck.historyDialog.noOutput')}
+                        {outputText || t('intelligenceCheck.historyDialog.noOutput')}
                       </pre>
                     </div>
 

@@ -6,6 +6,7 @@ import { refreshIntelligenceBars } from '../hooks/useIntelligenceBars'
 import { useToast } from '../hooks/useToast'
 import type { IntelligenceBar } from '../lib/intelligenceCheck'
 import {
+  formatConfidence,
   intelligenceColor,
   intelligenceScheduleLabel,
   intelligenceStatusLabel,
@@ -80,9 +81,11 @@ export default function AccountIntelligenceBar({ bar, error }: AccountIntelligen
           const time = new Date(record.completed_at || record.created_at || 0).toLocaleString(locale)
           const result = intelligenceStatusLabel(record.status, t)
           const duration = t('intelligenceCheck.duration.seconds', { value: ((record.duration_ms ?? 0) / 1000).toFixed(2) })
-          const checkName = record.question_name || t('intelligenceCheck.bar.fallbackCheckName')
-          return { color: intelligenceColor(record.status), label: `${time} · ${checkName} · ${result} · ${duration}`, onClick: () => setRunID(record.id),
-            tooltip: <><span className="mb-0.5 block text-muted-foreground">{time}</span><span className="flex items-center gap-2"><span style={{ color: intelligenceColor(record.status) }}>{checkName} · {result}</span><span className="text-muted-foreground">{duration}</span></span></> }
+          const prediction = record.prediction || t('intelligenceCheck.bar.fallbackCheckName')
+          const hasProbability = typeof record.probability === 'number' && Number.isFinite(record.probability)
+          const confidenceText = hasProbability ? ` · ${formatConfidence(record.probability)}` : ''
+          return { color: intelligenceColor(record.status), label: `${time} · ${prediction}${confidenceText} · ${result} · ${duration}`, onClick: () => setRunID(record.id),
+            tooltip: <><span className="mb-0.5 block text-muted-foreground">{time}</span><span className="flex items-center gap-2"><span style={{ color: intelligenceColor(record.status) }}>{prediction}{confidenceText} · {result}</span><span className="text-muted-foreground">{duration}</span></span></> }
         }),
       ]} />
     {runID && <IntelligenceRunDialog id={runID} onClose={() => setRunID(null)} />}

@@ -11,7 +11,18 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import {
+  DEFAULT_CONFIDENCE_THRESHOLD,
+  formatConfidence,
+  formatIntelligenceDurationMs,
   intelligenceColor,
+  intelligenceDecisionLabel,
+  intelligenceRunDecision,
+  intelligenceRunFamilyName,
+  intelligenceRunOutput,
+  intelligenceRunProbability,
+  intelligenceRunPredictionID,
+  intelligenceRunPredictionName,
+  intelligenceRunThreshold,
   intelligenceStatusLabel,
   type IntelligenceRun,
   type IntelligenceStatus,
@@ -27,6 +38,11 @@ import { Button } from "./ui/button";
 import { CodeSurface, ValuePill, type ValuePillTone } from "./ui/beautiful";
 import { getErrorMessage } from "../utils/error";
 import { cn } from "../lib/utils";
+import {
+  IntelligenceAnalysisDetails,
+  IntelligenceSamplesDetails,
+  ThresholdBadge,
+} from "./IntelligenceFingerprintDetails";
 
 function statusTone(status: IntelligenceStatus): ValuePillTone {
   switch (status) {
@@ -130,26 +146,79 @@ export default function IntelligenceRunDialog({
   }, [id, retry]);
 
   const durationMs = run?.duration_ms ?? 0;
-  const thresholdMs = run?.question.max_duration_ms || 1;
-  const latencyRatio = Math.min(
-    100,
-    Math.round((durationMs / thresholdMs) * 100),
-  );
-  const latencyOver = durationMs >= thresholdMs;
+  const probability = run ? intelligenceRunProbability(run) : null;
+  const threshold = run
+    ? intelligenceRunThreshold(run)
+    : DEFAULT_CONFIDENCE_THRESHOLD;
+  const decision = run ? intelligenceRunDecision(run) : "";
+  const predictionName = run ? intelligenceRunPredictionName(run) : "";
+  const predictionID = run ? intelligenceRunPredictionID(run) : "";
+  const familyName = run ? intelligenceRunFamilyName(run) : "";
+  const outputText = run ? intelligenceRunOutput(run) : "";
 
-  const judgeModeLabel = run
-    ? {
-        answer: t("intelligenceCheck.judgeMode.answer"),
-        latency: t("intelligenceCheck.judgeMode.latency"),
-        both: t("intelligenceCheck.judgeMode.bothShort"),
-      }[run.judge_mode]
-    : "";
-
-  const matchModeLabel = run
-    ? t(`intelligenceCheck.matchMode.${run.question.match_mode}`, {
-        defaultValue: run.question.match_mode,
-      })
-    : "";
+  const metadata: [string, string][] = run
+    ? [
+        [
+          t("intelligenceCheck.runDialog.requestModel"),
+          run.model || "—",
+        ],
+        [
+          t("intelligenceCheck.runDialog.responseModel"),
+          run.response_model || "—",
+        ],
+        [
+          t("intelligenceCheck.runDialog.reasoningEffort"),
+          run.reasoning_effort ||
+            t("intelligenceCheck.runDialog.reasoningDefault"),
+        ],
+        [
+          t("intelligenceCheck.runDialog.prediction"),
+          predictionName || predictionID || "—",
+        ],
+        [
+          t("intelligenceCheck.runDialog.family"),
+          familyName || "—",
+        ],
+        [
+          t("intelligenceCheck.runDialog.decision"),
+          intelligenceDecisionLabel(decision, t),
+        ],
+        [
+          t("intelligenceCheck.runDialog.confidence"),
+          formatConfidence(probability),
+        ],
+        [
+          t("intelligenceCheck.runDialog.threshold"),
+          formatConfidence(threshold),
+        ],
+        [
+          t("intelligenceCheck.runDialog.configRevision"),
+          `rev.${run.config_revision}`,
+        ],
+        [
+          t("intelligenceCheck.runDialog.action"),
+          run.action
+            ? intelligenceStatusLabel(run.action, t)
+            : t("intelligenceCheck.runDialog.actionNone"),
+        ],
+        [
+          t("intelligenceCheck.runDialog.tokens"),
+          `${run.input_tokens ?? 0} / ${run.output_tokens ?? 0} / ${
+            run.reasoning_tokens ?? 0
+          } / ${run.cached_tokens ?? 0}`,
+        ],
+        [
+          t("intelligenceCheck.runDialog.detectorBuiltAt"),
+          run.detector_built_at || "—",
+        ],
+        [
+          t("intelligenceCheck.runDialog.startedAt"),
+          run.started_at
+            ? new Date(run.started_at).toLocaleString(locale)
+            : t("intelligenceCheck.runDialog.notStarted"),
+        ],
+      ]
+    : [];
 
   return (
     <Dialog
@@ -210,7 +279,7 @@ export default function IntelligenceRunDialog({
                   />
                   {intelligenceStatusLabel(run.status, t)}
                 </ValuePill>
-                <span className="font-medium text-foreground break-all">
+                <span className="break-all font-medium text-foreground">
                   {run.account_name} (#{run.account_id})
                 </span>
                 <span className="rounded-md border border-border/70 bg-card px-1.5 py-0.5 text-[11px] text-muted-foreground">
@@ -220,69 +289,23 @@ export default function IntelligenceRunDialog({
                 </span>
               </div>
 
-              <div className="flex min-w-[180px] flex-col gap-1">
-                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                  <span className="text-muted-foreground">
-                    {t("intelligenceCheck.runDialog.durationShort", {
-                      actual: (durationMs / 1000).toFixed(2),
-                      threshold: (thresholdMs / 1000).toFixed(2),
-                    })}
-                  </span>
-                  <span
-                    className={cn(
-                      "font-mono font-medium",
-                      latencyOver
-                        ? "text-destructive"
-                        : "text-emerald-600 dark:text-emerald-400",
-                    )}
-                  >
-                    {latencyRatio}%
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={cn(
-                      "h-full rounded-full",
-                      latencyOver ? "bg-destructive" : "bg-emerald-500",
-                    )}
-                    style={{ width: `${Math.max(4, latencyRatio)}%` }}
-                  />
-                </div>
+              <div className="flex min-w-[160px] flex-col items-end gap-1.5">
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {t("intelligenceCheck.runDialog.durationText", {
+                    duration: formatIntelligenceDurationMs(durationMs, t),
+                  })}
+                </span>
+                <ThresholdBadge
+                  probability={probability}
+                  threshold={threshold}
+                  t={t}
+                />
               </div>
             </div>
 
             {/* Structured Metadata Grid */}
             <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {[
-                [t("intelligenceCheck.runDialog.requestModel"), run.model],
-                [t("intelligenceCheck.runDialog.responseModel"), run.response_model || "—"],
-                [
-                  t("intelligenceCheck.runDialog.reasoningEffort"),
-                  run.reasoning_effort || t("intelligenceCheck.runDialog.reasoningDefault"),
-                ],
-                [t("intelligenceCheck.runDialog.judgeMode"), judgeModeLabel],
-                [t("intelligenceCheck.runDialog.configRevision"), `rev.${run.config_revision}`],
-                [
-                  t("intelligenceCheck.runDialog.action"),
-                  run.action
-                    ? intelligenceStatusLabel(run.action, t)
-                    : t("intelligenceCheck.runDialog.actionNone"),
-                ],
-                [
-                  t("intelligenceCheck.runDialog.tokens"),
-                  `${run.input_tokens} / ${run.output_tokens} / ${run.reasoning_tokens}`,
-                ],
-                [
-                  t("intelligenceCheck.runDialog.durationThreshold"),
-                  `${run.duration_ms ?? 0} / ${run.question.max_duration_ms} ms`,
-                ],
-                [
-                  t("intelligenceCheck.runDialog.startedAt"),
-                  run.started_at
-                    ? new Date(run.started_at).toLocaleString(locale)
-                    : t("intelligenceCheck.runDialog.notStarted"),
-                ],
-              ].map(([label, value]) => (
+              {metadata.map(([label, value]) => (
                 <div
                   key={label}
                   className="rounded-xl border border-border/70 bg-card px-3 py-2"
@@ -295,49 +318,25 @@ export default function IntelligenceRunDialog({
               ))}
             </dl>
 
-            {/* Prompt Block */}
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-semibold text-foreground">
-                    {run.question.name}
-                  </h3>
-                  <span className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                    {matchModeLabel}
-                  </span>
-                </div>
-                <CopySnippetButton
-                  text={run.question.prompt}
-                  label={t("intelligenceCheck.runDialog.copyPromptAria")}
-                  t={t}
-                />
-              </div>
-              <pre className="max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl border border-border/75 bg-muted/30 p-3.5 font-sans text-sm leading-relaxed">
-                {run.question.prompt}
-              </pre>
-            </div>
+            <IntelligenceAnalysisDetails run={run} t={t} />
 
-            {/* Expected vs Actual Answer */}
+            <IntelligenceSamplesDetails run={run} t={t} />
+
+            {/* Final Output */}
             <div className="space-y-2 rounded-xl border border-border/75 bg-card p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5 text-xs">
-                <span className="text-muted-foreground">
-                  {t("intelligenceCheck.runDialog.expectedPrefix")}
-                  <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-primary">
-                    {run.question.expected_answer}
-                  </code>
+                <span className="font-medium text-muted-foreground">
+                  {t("intelligenceCheck.runDialog.finalOutput")}
                 </span>
                 <CopySnippetButton
-                  text={run.output}
+                  text={outputText}
                   label={t("intelligenceCheck.runDialog.copyOutputAria")}
                   t={t}
                 />
               </div>
               <div>
-                <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">
-                  {t("intelligenceCheck.runDialog.finalOutput")}
-                </h3>
                 <pre className="max-h-72 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-lg border border-border/65 bg-muted/30 p-3 font-sans text-sm">
-                  {run.output || t("intelligenceCheck.runDialog.noAnswer")}
+                  {outputText || t("intelligenceCheck.runDialog.noAnswer")}
                 </pre>
               </div>
             </div>

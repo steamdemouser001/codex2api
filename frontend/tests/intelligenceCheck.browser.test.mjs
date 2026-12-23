@@ -11,10 +11,44 @@ import { chromium } from 'playwright'
 const root = fileURLToPath(new URL('../', import.meta.url))
 let artifactDir
 let browser, script, css
-const question = { id: 'candy', name: '糖果配对', prompt: '本地演示题目，最终只恢复数字结果。', expected_answer: '21', match_mode: 'exact', max_duration_ms: 20000, enabled: true }
-const settings = { adaptive_enabled: false, pause_initial_seconds: 1800, pause_max_seconds: 172800, recovery_initial_seconds: 300, recovery_min_seconds: 120, revision: 1, enabled: false, gpt_model: 'gpt-6-astra', claude_model: 'claude-sonnet-4-6', reasoning_effort: 'high', judge_mode: 'answer', interval_seconds: 300, retry_seconds: 60, timeout_seconds: 180, concurrency: 4, retention: 200, new_accounts_enabled: true, action: 'none', degrade_threshold: 2, recover_threshold: 1, target_group_id: 0, questions: [question] }
+const settings = { adaptive_enabled: false, pause_initial_seconds: 1800, pause_max_seconds: 172800, recovery_initial_seconds: 300, recovery_min_seconds: 120, revision: 1, enabled: false, gpt_model: 'gpt-6-astra', claude_model: 'claude-sonnet-4-6', reasoning_effort: 'high', interval_seconds: 300, retry_seconds: 60, timeout_seconds: 180, concurrency: 4, retention: 200, new_accounts_enabled: true, action: 'none', degrade_threshold: 2, recover_threshold: 1, target_group_id: 0, confidence_threshold: 0.75 }
 const accounts = [{ account_id: 1, account_name: '本地 Codex 测试账号', channel: 'codex', enabled: true, latest_status: 'degraded', failed_streak: 2, passed_streak: 0, action: 'pause', next_due_at: '2026-10-15T13:00:00Z' }]
-const run = { id: 11, account_id: 1, account_name: accounts[0].account_name, channel: 'codex', source: 'manual', status: 'degraded', config_revision: 1, model: 'gpt-6-astra', response_model: 'gpt-6-astra', reasoning_effort: 'high', judge_mode: 'answer', question, output: '29', error: '', duration_ms: 4120, input_tokens: 120, output_tokens: 10, reasoning_tokens: 8, created_at: '2026-10-15T12:00:00Z', started_at: '2026-10-15T12:00:00Z', completed_at: '2026-10-15T12:00:04Z', action: 'pause' }
+const challenges = [
+  { id: 'probe-1-demo', expected_count: 12, prompt: '请依次输出一组数字，至少包含 10 个有效数字。' },
+  { id: 'probe-2-demo', expected_count: 14, prompt: '请列出 14 个范围内的整数。' },
+  { id: 'probe-3-demo', expected_count: 16, prompt: '请生成 16 个位于 0 到 200 之间的数字。' },
+]
+const effectiveContext = { fingerprint_mode: 'dubias', timezone: 'Asia/Shanghai', proxy: 'direct', transport: 'http', attempts: '1' }
+const retryEffectiveContext = { fingerprint_mode: 'dubias', timezone: 'Asia/Shanghai', proxy: 'configured', transport: 'websocket', attempts: '2' }
+const samples = [
+  { index: 0, challenge_id: challenges[0].id, expected_count: challenges[0].expected_count, state: 'complete', output: '29 30 31 32 33 34 35 36 37 38 39 40', parsed_numbers: 12, minimum_numbers: 10, accepted: true, duration_ms: 1200, response_model: 'gpt-6-astra', input_tokens: 120, output_tokens: 10, reasoning_tokens: 8, cached_tokens: 4, attempts: [
+    { attempt: 1, state: 'invalid', duration_ms: 500, parsed_numbers: 4, minimum_numbers: 10, accepted: false, error: '有效数字不足', effective_context: effectiveContext },
+    { attempt: 2, state: 'complete', duration_ms: 700, parsed_numbers: 12, minimum_numbers: 10, accepted: true, response_model: 'gpt-6-astra', input_tokens: 60, output_tokens: 5, reasoning_tokens: 4, cached_tokens: 4, effective_context: retryEffectiveContext },
+  ] },
+  { index: 1, challenge_id: challenges[1].id, expected_count: challenges[1].expected_count, state: 'complete', output: '1 2 3 4 5 6 7 8 9 10 11 12 13 14', parsed_numbers: 14, minimum_numbers: 12, accepted: true, duration_ms: 1400, response_model: 'gpt-6-astra', input_tokens: 80, output_tokens: 9, reasoning_tokens: 6, cached_tokens: 3 },
+  { index: 2, challenge_id: challenges[2].id, expected_count: challenges[2].expected_count, state: 'complete', output: '21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36', parsed_numbers: 16, minimum_numbers: 14, accepted: true, duration_ms: 1500, response_model: 'gpt-6-astra', input_tokens: 90, output_tokens: 11, reasoning_tokens: 7, cached_tokens: 5 },
+]
+const analysis = {
+  decision: 'scored', prediction: 'gpt-6-astra', prediction_name: 'GPT-6 Astra',
+  family_prediction: 'gpt-6', family_prediction_name: 'GPT-6 Family',
+  results: [
+    { model: 'gpt-6-astra', display_name: 'GPT-6 Astra', family: 'gpt-6', family_name: 'GPT-6 Family', score: 3.21, probability: 0.55 },
+    { model: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6', family: 'claude', family_name: 'Claude', score: 2.41, probability: 0.25 },
+    { model: 'gemini-4-hydrogen-medium', display_name: 'Gemini 4 Hydrogen', family: 'gemini', family_name: 'Gemini', score: 1.88, probability: 0.2 },
+  ],
+  ranking_score: 3.21, probability: 0.55, probability_status: 'reference_calibrated', probability_scope: 'reference-closed-set',
+  calibration: { method: 'temperature', run: 'calibration-1', tau: 1.2, sha256: 'abc123def456' },
+  used_outputs: 3,
+  diagnostics: challenges.map((challenge, index) => ({ index, parsed_numbers: samples[index].parsed_numbers, minimum_numbers: samples[index].minimum_numbers, accepted: true, raw_out_of_range_count: 0 })),
+  sequence: { autocorrelation: 0.12, small_step_share: 0.5, model_like: true },
+  method: 'shared-ranker-v1',
+  model_version: { base_sha256: 'deadbeefcafe' },
+  evidence: { insufficient: false, label: 'Calibrated ranking', reason: 'Confidence is a closed-set probability within the reference bank.', threshold: null, method: 'reference-calibrated-ranking' },
+}
+const runOutput = samples.map(sample => sample.output?.trim() || '').filter(Boolean).join('\n\n')
+const runCachedTokens = samples.reduce((sum, sample) => sum + (sample.cached_tokens ?? 0), 0)
+const runResponseModel = samples.find(sample => sample.response_model)?.response_model || ''
+const run = { id: 11, account_id: 1, account_name: accounts[0].account_name, channel: 'codex', source: 'manual', status: 'degraded', config_revision: 1, model: 'gpt-6-astra', response_model: runResponseModel, reasoning_effort: 'high', prediction: 'gpt-6-astra', probability: 0.55, decision: 'scored', challenges, samples, analysis, output: runOutput, error: '', duration_ms: 4120, input_tokens: 290, output_tokens: 30, reasoning_tokens: 21, cached_tokens: runCachedTokens, effective_context: effectiveContext, created_at: '2026-10-15T12:00:00Z', started_at: '2026-10-15T12:00:00Z', completed_at: '2026-10-15T12:00:04Z', action: 'pause', settings, detector_built_at: '2026-12-20T00:00:00Z' }
 before(async () => {
  artifactDir = process.env.INTELLIGENCE_TEST_ARTIFACT_DIR
   ? path.resolve(process.env.INTELLIGENCE_TEST_ARTIFACT_DIR)
@@ -55,7 +89,7 @@ async function fixture(t, options = {}) {
  await page.goto('http://intelligence.test/')
  await page.evaluate(({ settings, accounts, run, options }) => {
   localStorage.setItem("lang", "zh"); localStorage.setItem("codex2api:accounts:page-mode", "pool"); window.__claudePage = options.claudePage; window.__accountsPage = options.accountsPage; window.__initialPath = options.initialPath; window.__calls = []; window.__config = settings; window.__showBar = options.bar
-  window.__bar = { enabled: options.detectionEnabled ?? true, action: 'none', records: ['normal', 'degraded', 'error', 'interrupted'].map((status, i) => ({ id: 10 + i, status, question_name: '糖果配对', duration_ms: 1200, completed_at: run.completed_at })) }
+  window.__bar = { enabled: options.detectionEnabled ?? true, action: 'none', records: ['normal', 'degraded', 'error', 'interrupted'].map((status, i) => ({ id: 10 + i, status, prediction: ['gpt-6-astra', 'claude-sonnet-4-6', 'gemini-4-hydrogen-medium', 'grok-4.5'][i], probability: [0.91, 0.55, null, null][i], duration_ms: 1200, completed_at: run.completed_at })) }
   if (options.dark) document.documentElement.classList.add('dark')
   window.__conflictActive = !!options.conflict
   if (options.conflict) window.__config = {...settings, action: 'switch_group', target_group_id: 1}
@@ -92,20 +126,17 @@ async function fixture(t, options = {}) {
  if (!options.accountsPage) await page.getByRole('heading', { name: '降智检测', exact: true, includeHidden: true }).waitFor({ state: 'attached' })
  return page
 }
-test('configuration and questions share one page and preserve their save flow', async t => {
+test('configuration shows the fingerprint threshold and preserves the save flow', async t => {
  const page = await fixture(t)
  assert.equal(await page.getByRole('tab').count(),0)
- const config = page.getByRole('region', {name:'检测配置'}), questions = page.getByRole('region', {name:'检测题库'})
- await questions.getByRole('button', {name:'编辑',exact:true}).click()
- assert.equal(await page.getByLabel('题目正文').inputValue(),question.prompt)
- const left=await config.boundingBox(),right=await questions.boundingBox()
- assert.ok(right.x>left.x && Math.abs(right.y-left.y)<1)
+ const config = page.getByRole('region', {name:'检测配置'})
+ await config.getByText('dubias 模型指纹检测').waitFor()
  await page.getByLabel('GPT / Codex 模型',{exact:true}).fill('gpt-6.1-sol')
- await page.getByLabel('题目正文').fill('第一行\n第二行')
+ await page.getByLabel('正常判定置信度阈值',{exact:true}).fill('0.85')
  await page.getByRole('button',{name:'保存配置',exact:true}).click()
  await page.getByRole('button',{name:'保存配置',exact:true,disabled:true}).waitFor()
  assert.equal(await page.evaluate(()=>window.__config.gpt_model),'gpt-6.1-sol')
- assert.equal(await page.evaluate(()=>window.__config.questions[0].prompt),'第一行\n第二行')
+ assert.equal(await page.evaluate(()=>window.__config.confidence_threshold),0.85)
  assert.equal(await page.evaluate(()=>window.__calls.some(c=>c.name==='getIntelligenceRuns')),false)
  await page.screenshot({path:path.join(artifactDir,'settings-light.png'),fullPage:true})
 })
@@ -121,11 +152,12 @@ test('shared health bar dimensions, three colors, tooltip and record keyboard de
  assert.equal(dimensions[0],6);assert.equal(dimensions[1],6);assert.equal(dimensions[2],dimensions[3])
  assert.deepEqual(await bar.locator('[style]').evaluateAll(els=>els.map(el=>el.style.backgroundColor)),['rgb(34, 197, 94)','rgb(239, 68, 68)','rgb(153, 27, 27)'])
  assert.match(await bar.innerText(),/50%/)
- const block=bar.getByRole('button',{name:/糖果配对 · 上游错误/})
+ const block=bar.getByRole('button',{name:/gemini-4-hydrogen-medium · 上游错误/})
  await block.hover();await page.getByRole('tooltip').waitFor()
  assert.match(await page.getByRole('tooltip').innerText(),/1.20 秒/)
  await block.focus();await page.keyboard.press('Enter');await page.getByRole('dialog').waitFor()
- assert.match(await page.getByRole('dialog').innerText(),/29/)
+ assert.match(await page.getByRole('dialog').innerText(),/GPT-6 Astra/)
+ assert.match(await page.getByRole('dialog').innerText(),/29 30 31/)
 })
 
 test('manual and automatic runs keep spinning until the batch reports completion',async t=>{
@@ -159,8 +191,9 @@ test('dark mobile history cards, pagination, automatic toggle and empty/error st
  await toggle.click()
  await bar.waitFor({state:'attached'})
  assert.match(await dialog.innerText(),/fixture@example.test/)
- assert.match(await dialog.innerText(),/自动/);assert.match(await dialog.innerText(),/判定原因：答案不匹配/)
- assert.match(await dialog.innerText(),/预期答案：21/);assert.match(await dialog.innerText(),/29/)
+ assert.match(await dialog.innerText(),/自动/);assert.match(await dialog.innerText(),/置信度 55% 低于阈值 75%/)
+ assert.match(await dialog.innerText(),/GPT-6 Astra/);assert.match(await dialog.innerText(),/GPT-6 Family/)
+ assert.match(await dialog.innerText(),/29 30 31/);assert.match(await dialog.innerText(),/3 \/ 3 样本通过/)
  assert.match(await dialog.locator('article').first().innerText(),/#21/)
  await dialog.getByRole('button',{name:'下一页'}).click()
  await page.waitForFunction(()=>window.__calls.some(c=>c.name==='getIntelligenceRuns'&&c.args[0]===2))
@@ -172,8 +205,8 @@ test('dark mobile history cards, pagination, automatic toggle and empty/error st
  await page.keyboard.press('Escape')
  assert.equal(await page.getByRole('button',{name:'立即检测',exact:true}).isEnabled(),true)
  assert.equal(await page.getByRole('button',{name:'检测记录',exact:true}).isVisible(),true)
- const config=await page.getByRole('region',{name:'检测配置'}).boundingBox(),questions=await page.getByRole('region',{name:'检测题库'}).boundingBox()
- assert.ok(questions.y>config.y)
+ await page.getByText('dubias 模型指纹检测').waitFor()
+ await page.getByLabel('正常判定置信度阈值',{exact:true}).waitFor()
  await page.screenshot({path:path.join(artifactDir,'settings-dark-mobile.png'),fullPage:true})
  const empty=await fixture(t,{initialPath:'/?account_id=1',empty:true});await empty.getByText(/暂无检测记录，可在/).waitFor()
  const error=await fixture(t,{initialPath:'/?account_id=1',error:true});await error.getByRole('alert').filter({hasText:'本地模拟读取失败'}).waitFor()
@@ -261,7 +294,7 @@ test('account table, card and detail show their independent intelligence history
  const page = await fixture(t, { accountsPage: true })
  await page.getByRole('button', { name: '表格', exact: true }).click()
  await page.getByLabel('最近 20 次降智检测，由旧到新').waitFor()
- assert.equal(await page.getByRole('button', { name: /糖果配对 · 上游错误/ }).count(), 1)
+ assert.equal(await page.getByRole('button', { name: /gemini-4-hydrogen-medium · 上游错误/ }).count(), 1)
  await assertActionsFollowStatus(page)
  await assertConcurrencyInline(page)
  await page.locator('[data-account-state-cell="status"]').screenshot({ path: path.join(artifactDir, 'status-compact.png') })
@@ -342,21 +375,25 @@ test('source switches preserve legacy defaults, change independently and save wi
  assert.equal(config.adaptive_enabled,false)
 })
 
-test('adding a question works on insecure HTTP origins without crypto.randomUUID', async t => {
+test('confidence threshold validation blocks save and accepts in-range values', async t => {
  const page = await fixture(t)
- // 模拟非安全上下文（HTTP 站点）：randomUUID 不存在，但 getRandomValues 仍在。
- await page.evaluate(() => {
-  const source = window.crypto
-  const getRandomValues = source.getRandomValues.bind(source)
-  Object.defineProperty(window, 'crypto', { value: { getRandomValues } })
- })
- assert.equal(await page.evaluate(() => typeof crypto.randomUUID), 'undefined')
- await page.getByRole('region', { name: '检测题库' }).getByRole('button', { name: '新增题目' }).click()
- await page.getByLabel('题目正文').fill('回退题目正文')
- await page.getByRole('button', { name: '保存配置', exact: true }).click()
- const ids = await page.evaluate(() => window.__config.questions.map(q => q.id))
- assert.equal(ids.length, 2)
- assert.notEqual(ids[1], ids[0])
- assert.match(ids[1], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
- assert.equal(await page.evaluate(() => window.__config.questions[1].prompt), '回退题目正文')
+ const thresholdInput = page.getByLabel('正常判定置信度阈值', {exact:true})
+ await thresholdInput.fill('1.5')
+ await page.getByText('阈值必须在 0 到 1 之间。', {exact:true}).waitFor()
+ assert.equal(await page.getByRole('button', {name:'保存配置',exact:true}).isDisabled(), true)
+ await thresholdInput.fill('0.82')
+ await page.getByRole('button', {name:'保存配置',exact:true}).click()
+ await page.getByRole('button', {name:'保存配置',exact:true,disabled:true}).waitFor()
+ assert.equal(await page.evaluate(() => window.__config.confidence_threshold), 0.82)
+ assert.equal(await page.evaluate(() => window.__config.questions), undefined)
+})
+
+test('Ctrl+S with an invalid threshold reports validation instead of false success', async t => {
+ const page = await fixture(t)
+ await page.getByLabel('正常判定置信度阈值', {exact:true}).fill('1.5')
+ await page.keyboard.press('Control+s')
+ await page.getByText('阈值必须在 0 到 1 之间。', {exact:true}).first().waitFor()
+ assert.equal(await page.evaluate(() => window.__calls.filter(c => c.name === 'saveIntelligenceSettings').length), 0)
+ assert.equal(await page.evaluate(() => window.__config.confidence_threshold), 0.75)
+ assert.equal(await page.getByText('检测配置已保存', {exact:true}).count(), 0)
 })

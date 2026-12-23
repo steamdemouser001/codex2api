@@ -27,7 +27,8 @@ export interface IntelligenceSettings {
   gpt_model: string;
   claude_model: string;
   reasoning_effort: string;
-  judge_mode: "answer" | "latency" | "both";
+  /** Old field retained for backend compatibility; the UI no longer uses it. */
+  judge_mode?: "answer" | "latency" | "both";
   interval_seconds: number;
   retry_seconds: number;
   timeout_seconds: number;
@@ -38,7 +39,10 @@ export interface IntelligenceSettings {
   degrade_threshold: number;
   recover_threshold: number;
   target_group_id: number;
-  questions: IntelligenceQuestion[];
+  /** dubias closed-set probability required for a normal result (0–1). */
+  confidence_threshold: number;
+  /** Old question bank retained for backend compatibility; the UI no longer uses it. */
+  questions?: IntelligenceQuestion[];
 }
 export interface IntelligenceTargetConflict {
   code: "intelligence_check_target_conflict";
@@ -60,10 +64,108 @@ export function intelligenceTargetConflict(error: unknown): IntelligenceTargetCo
   return details as IntelligenceTargetConflict;
 }
 
+export interface DubiasChallenge {
+  id: string;
+  expected_count: number;
+  prompt: string;
+}
+export interface DubiasAttempt {
+  attempt: number;
+  state: string;
+  duration_ms: number;
+  parsed_numbers: number;
+  minimum_numbers: number;
+  accepted: boolean;
+  response_model?: string;
+  error?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
+  effective_context?: Record<string, string>;
+}
+export interface DubiasSample {
+  index: number;
+  challenge_id: string;
+  expected_count: number;
+  state: string;
+  output?: string;
+  parsed_numbers: number;
+  minimum_numbers: number;
+  accepted: boolean;
+  duration_ms: number;
+  response_model?: string;
+  error?: string;
+  attempts?: DubiasAttempt[];
+  input_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
+}
+export interface DubiasResult {
+  model: string;
+  display_name: string;
+  family: string;
+  family_name: string;
+  score: number;
+  probability?: number | null;
+}
+export interface DubiasDiagnostic {
+  index: number;
+  parsed_numbers: number;
+  minimum_numbers: number;
+  accepted: boolean;
+  raw_out_of_range_count: number;
+}
+export interface DubiasSequence {
+  autocorrelation: number;
+  small_step_share: number;
+  model_like: boolean;
+}
+export interface DubiasCalibration {
+  method: string;
+  run: string;
+  tau: number;
+  sha256?: string | null;
+}
+export interface DubiasEvidence {
+  insufficient: boolean;
+  label: string;
+  reason: string;
+  threshold?: number | null;
+  method: string;
+}
+export interface DubiasModelVersion {
+  base_sha256: string;
+}
+export interface DubiasAnalysis {
+  decision: string;
+  prediction: string;
+  prediction_name: string;
+  family_prediction: string;
+  family_prediction_name: string;
+  results: DubiasResult[];
+  ranking_score?: number | null;
+  probability?: number | null;
+  probability_status: string;
+  probability_scope?: string | null;
+  calibration?: DubiasCalibration | null;
+  used_outputs: number;
+  diagnostics: DubiasDiagnostic[];
+  sequence?: DubiasSequence | null;
+  method: string;
+  model_version: DubiasModelVersion;
+  evidence: DubiasEvidence;
+}
+
 export interface IntelligenceRecord {
   id: number;
   status: IntelligenceStatus;
+  /** Legacy question-bank field; kept optional for older records. */
   question_name?: string;
+  prediction?: string;
+  probability?: number | null;
+  decision?: string;
   duration_ms?: number;
   created_at?: string;
   completed_at?: string | null;
@@ -79,17 +181,26 @@ export interface IntelligenceRun extends IntelligenceRecord {
   model: string;
   response_model?: string;
   reasoning_effort: string;
-  judge_mode: IntelligenceSettings["judge_mode"];
-  question: IntelligenceQuestion;
-  output: string;
-  error: string;
-  input_tokens: number;
-  output_tokens: number;
-  reasoning_tokens: number;
+  judge_mode?: IntelligenceSettings["judge_mode"];
+  question?: IntelligenceQuestion;
+  settings?: IntelligenceSettings;
+  output?: string;
+  error?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
   started_at?: string | null;
   action: string;
   action_message?: string;
-  effective_context?: Record<string, unknown>;
+  effective_context?: Record<string, string>;
+  challenges?: DubiasChallenge[];
+  samples?: DubiasSample[];
+  analysis?: DubiasAnalysis | null;
+  prediction?: string;
+  probability?: number | null;
+  decision?: string;
+  detector_built_at?: string;
 }
 export interface IntelligenceAccount {
   account_id: number;
@@ -220,23 +331,143 @@ export function intelligenceScheduleLabel(
   return label + progress + due;
 }
 
-export const intelligenceMatchModeLabels: Record<IntelligenceQuestion["match_mode"], string> = {
-  exact: "完整匹配",
-  contains: "包含匹配",
-  regex: "正则匹配",
-};
-
-export const intelligenceJudgeModeLabels: Record<IntelligenceSettings["judge_mode"], string> = {
-  answer: "仅答案",
-  latency: "仅耗时",
-  both: "答案和耗时均满足",
-};
-
 export const intelligenceActionLabels: Record<IntelligenceAction, string> = {
   none: "不自动处置",
   pause: "暂停业务调度",
   switch_group: "切换分组",
 };
+
+const sampleStateLabels: Record<string, string> = {
+  complete: "已完成",
+  invalid: "无效回答",
+  error: "请求失败",
+  interrupted: "已中断",
+  cancelled: "已取消",
+  queued: "排队中",
+  waiting: "等待中",
+  streaming: "生成中",
+};
+
+export function intelligenceSampleStateLabel(
+  state: string,
+  t?: IntelligenceTranslate,
+): string {
+  if (t && state in sampleStateLabels) {
+    return t(`intelligenceCheck.sampleState.${state}`);
+  }
+  return sampleStateLabels[state] || state || "—";
+}
+
+const decisionLabels: Record<string, string> = {
+  scored: "已评分",
+  partial: "部分评分",
+  unscorable: "无法评分",
+  not_model: "非模型输出",
+};
+
+export function intelligenceDecisionLabel(
+  decision: string | null | undefined,
+  t?: IntelligenceTranslate,
+): string {
+  if (!decision) return "—";
+  if (t && decision in decisionLabels) {
+    return t(`intelligenceCheck.decision.${decision}`);
+  }
+  return decisionLabels[decision] || decision;
+}
+
+export function formatConfidence(probability?: number | null): string {
+  if (
+    probability === undefined ||
+    probability === null ||
+    !Number.isFinite(probability)
+  ) {
+    return "—";
+  }
+  const clamped = Math.min(1, Math.max(0, probability));
+  return `${Math.round(clamped * 100)}%`;
+}
+
+export const DEFAULT_CONFIDENCE_THRESHOLD = 0.75;
+
+export function normalizeConfidenceThreshold(
+  value?: number | null,
+): number {
+  if (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1
+  ) {
+    return value;
+  }
+  return DEFAULT_CONFIDENCE_THRESHOLD;
+}
+
+/**
+ * Reports whether a confidence probability reaches the configured threshold.
+ * Returns null when no usable probability was produced.
+ */
+export function confidenceMeetsThreshold(
+  probability?: number | null,
+  threshold?: number | null,
+): boolean | null {
+  if (
+    typeof probability !== "number" ||
+    !Number.isFinite(probability)
+  ) {
+    return null;
+  }
+  const clamped = Math.min(1, Math.max(0, probability));
+  return clamped >= normalizeConfidenceThreshold(threshold);
+}
+
+export function intelligenceRunThreshold(run: IntelligenceRun): number {
+  return normalizeConfidenceThreshold(run.settings?.confidence_threshold);
+}
+
+export function intelligenceRunProbability(run: IntelligenceRun): number | null {
+  const value = run.probability ?? run.analysis?.probability;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function intelligenceRunDecision(run: IntelligenceRun): string {
+  return run.decision || run.analysis?.decision || "";
+}
+
+export function intelligenceRunPredictionID(run: IntelligenceRun): string {
+  return run.analysis?.prediction || run.prediction || "";
+}
+
+export function intelligenceRunPredictionName(run: IntelligenceRun): string {
+  return run.analysis?.prediction_name || run.prediction || "";
+}
+
+export function intelligenceRunFamilyName(run: IntelligenceRun): string {
+  return (
+    run.analysis?.family_prediction_name ||
+    run.analysis?.family_prediction ||
+    ""
+  );
+}
+
+/** Uses the final output if present, otherwise joins the per-challenge outputs. */
+export function intelligenceRunOutput(run: IntelligenceRun): string {
+  if (run.output && run.output.trim()) return run.output;
+  return (run.samples ?? [])
+    .map((sample) => sample.output?.trim() || "")
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function candidateProbability(
+  candidate?: Pick<DubiasResult, "probability"> | null,
+): number | null {
+  const value = candidate?.probability;
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (value < 0 || value > 1) return null;
+  return value;
+}
 
 export function formatIntelligenceDuration(
   seconds?: number | null,
@@ -299,58 +530,4 @@ export function formatIntelligenceDurationMs(
       : `${formatted} 秒`;
   }
   return formatIntelligenceDuration(Math.round(ms / 1000), t);
-}
-
-export function normalizeIntelligenceAnswer(raw: string): string {
-  let value = raw.normalize("NFKC").trim();
-  const fenced = value.match(/^```[^\n]*\n([\s\S]*?)\n```$/);
-  if (fenced) {
-    value = fenced[1].trim();
-  }
-  return value;
-}
-
-export function previewIntelligenceAnswerMatch(
-  question: Pick<IntelligenceQuestion, "match_mode" | "expected_answer">,
-  sampleOutput: string,
-  t?: IntelligenceTranslate,
-): { matched: boolean; error?: string; normalizedOutput: string; normalizedExpected: string } {
-  const normalizedOutput = normalizeIntelligenceAnswer(sampleOutput);
-  const normalizedExpected = normalizeIntelligenceAnswer(question.expected_answer);
-  if (question.match_mode === "regex") {
-    if (!question.expected_answer) {
-      return { matched: false, error: t ? t("intelligenceCheck.questionsSection.regexEmpty") : "正则为空", normalizedOutput, normalizedExpected };
-    }
-    try {
-      const re = new RegExp(question.expected_answer);
-      return { matched: re.test(normalizedOutput), normalizedOutput, normalizedExpected };
-    } catch (e) {
-      return {
-        matched: false,
-        error:
-          e instanceof Error
-            ? e.message
-            : t
-              ? t("intelligenceCheck.questionsSection.regexInvalid")
-              : "正则表达式语法无效",
-        normalizedOutput,
-        normalizedExpected,
-      };
-    }
-  }
-  if (!normalizedExpected) {
-    return { matched: false, error: t ? t("intelligenceCheck.questionsSection.expectedAnswerEmpty") : "预期答案为空", normalizedOutput, normalizedExpected };
-  }
-  if (question.match_mode === "contains") {
-    return {
-      matched: normalizedOutput.includes(normalizedExpected),
-      normalizedOutput,
-      normalizedExpected,
-    };
-  }
-  return {
-    matched: normalizedOutput === normalizedExpected,
-    normalizedOutput,
-    normalizedExpected,
-  };
 }

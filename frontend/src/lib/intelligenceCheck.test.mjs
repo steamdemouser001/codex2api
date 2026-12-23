@@ -9,7 +9,17 @@ import {
   intelligenceScheduleLabel,
   formatIntelligenceDuration,
   formatIntelligenceDurationMs,
-  previewIntelligenceAnswerMatch,
+  formatConfidence,
+  normalizeConfidenceThreshold,
+  confidenceMeetsThreshold,
+  intelligenceRunThreshold,
+  intelligenceRunProbability,
+  intelligenceRunDecision,
+  intelligenceRunPredictionName,
+  intelligenceRunFamilyName,
+  intelligenceRunOutput,
+  intelligenceSampleStateLabel,
+  intelligenceDecisionLabel,
 } from './intelligenceCheck.ts'
 test('last 20 completed checks remain chronological and errors do not dilute pass rate', () => {
   const records = Array.from({ length: 23 }, (_, i) => ({ id: i, status: i % 3 === 0 ? 'normal' : i % 3 === 1 ? 'degraded' : 'error', created_at: new Date(i * 1000).toISOString() }))
@@ -59,9 +69,80 @@ test('duration helpers format seconds and milliseconds into human-readable label
   assert.equal(formatIntelligenceDurationMs(20000), '20 秒')
   assert.equal(formatIntelligenceDurationMs(1500), '1.5 秒')
 })
-test('local answer match preview normalizes fenced outputs and validates regex syntax', () => {
-  assert.equal(previewIntelligenceAnswerMatch({ match_mode: 'exact', expected_answer: '21' }, '```\n２１\n```').matched, true)
-  assert.equal(previewIntelligenceAnswerMatch({ match_mode: 'contains', expected_answer: '21' }, '答案是 21 颗').matched, true)
-  assert.equal(previewIntelligenceAnswerMatch({ match_mode: 'regex', expected_answer: '^\\d+$' }, '21').matched, true)
-  assert.ok(previewIntelligenceAnswerMatch({ match_mode: 'regex', expected_answer: '[unclosed' }, '21').error)
+test('confidence formatting clamps values and treats missing probabilities as unavailable', () => {
+  assert.equal(formatConfidence(0.823), '82%')
+  assert.equal(formatConfidence(0), '0%')
+  assert.equal(formatConfidence(1), '100%')
+  assert.equal(formatConfidence(1.4), '100%')
+  assert.equal(formatConfidence(-0.2), '0%')
+  assert.equal(formatConfidence(null), '—')
+  assert.equal(formatConfidence(undefined), '—')
+  assert.equal(formatConfidence(Number.NaN), '—')
+})
+
+test('confidence threshold comparison handles missing and out-of-range values', () => {
+  assert.equal(normalizeConfidenceThreshold(0.6), 0.6)
+  assert.equal(normalizeConfidenceThreshold(undefined), 0.75)
+  assert.equal(normalizeConfidenceThreshold(1.5), 0.75)
+  assert.equal(confidenceMeetsThreshold(0.75, 0.75), true)
+  assert.equal(confidenceMeetsThreshold(0.74, 0.75), false)
+  assert.equal(confidenceMeetsThreshold(null, 0.75), null)
+  assert.equal(confidenceMeetsThreshold(0.8, undefined), true)
+})
+
+test('dubias run helpers prefer analysis fields and fall back safely on partial records', () => {
+  const run = {
+    id: 1,
+    status: 'normal',
+    settings: { confidence_threshold: 0.8 },
+    prediction: 'gpt-6-astra',
+    probability: 0.91,
+    decision: 'scored',
+    analysis: {
+      decision: 'scored',
+      prediction: 'gpt-6-astra',
+      prediction_name: 'GPT-6 Astra',
+      family_prediction: 'gpt-6',
+      family_prediction_name: 'GPT-6 Family',
+      probability: 0.91,
+    },
+    output: '',
+    samples: [
+      { index: 0, state: 'complete', output: '10 20 30', accepted: true },
+      { index: 1, state: 'invalid', output: '   ', accepted: false },
+      { index: 2, state: 'complete', output: '40 50 60', accepted: true },
+    ],
+  }
+  assert.equal(intelligenceRunThreshold(run), 0.8)
+  assert.equal(intelligenceRunProbability(run), 0.91)
+  assert.equal(intelligenceRunDecision(run), 'scored')
+  assert.equal(intelligenceRunPredictionName(run), 'GPT-6 Astra')
+  assert.equal(intelligenceRunFamilyName(run), 'GPT-6 Family')
+  assert.equal(intelligenceRunOutput(run), '10 20 30\n\n40 50 60')
+
+  const legacy = {
+    id: 2,
+    status: 'degraded',
+    question_name: 'Old Question',
+    output: 'legacy body',
+    question: { id: 'old', name: 'Old Question' },
+  }
+  assert.equal(intelligenceRunThreshold(legacy), 0.75)
+  assert.equal(intelligenceRunProbability(legacy), null)
+  assert.equal(intelligenceRunDecision(legacy), '')
+  assert.equal(intelligenceRunPredictionName(legacy), '')
+  assert.equal(intelligenceRunFamilyName(legacy), '')
+  assert.equal(intelligenceRunOutput(legacy), 'legacy body')
+})
+
+test('sample state and decision labels translate known values and preserve unknown values', () => {
+  assert.equal(intelligenceSampleStateLabel('invalid'), '无效回答')
+  assert.equal(intelligenceSampleStateLabel('waiting'), '等待中')
+  assert.equal(intelligenceSampleStateLabel('custom'), 'custom')
+  assert.equal(intelligenceDecisionLabel('partial'), '部分评分')
+  assert.equal(intelligenceDecisionLabel('not_model'), '非模型输出')
+  assert.equal(intelligenceDecisionLabel(undefined), '—')
+  const t = (key) => `T:${key}`
+  assert.equal(intelligenceSampleStateLabel('complete', t), 'T:intelligenceCheck.sampleState.complete')
+  assert.equal(intelligenceDecisionLabel('scored', t), 'T:intelligenceCheck.decision.scored')
 })
