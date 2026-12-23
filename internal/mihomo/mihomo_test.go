@@ -461,10 +461,6 @@ func TestBuildRuntimeConfigMergesExistingSections(t *testing.T) {
 			t.Fatalf("runtime config missing %q:\n%s", needle, out)
 		}
 	}
-	if !strings.Contains(out, yamlQuote("^"+regexEscape("HK 1.0 (a+b)")+"$")) {
-		t.Fatalf("escaped filter missing:\n%s", out)
-	}
-
 	var doc struct {
 		Secret      string `yaml:"secret"`
 		MixedPort   int    `yaml:"mixed-port"`
@@ -502,6 +498,12 @@ func TestBuildRuntimeConfigMergesExistingSections(t *testing.T) {
 	}
 	if doc.Listeners[1].Name != ListenerName(18101) || doc.Listeners[1].Proxy != NodeGroupName("i::HK 1.0 (a+b)") {
 		t.Fatalf("listener 1 = %+v", doc.Listeners[1])
+	}
+	inlineGroup := doc.ProxyGroups[1]
+	if inlineGroup.Name != NodeGroupName("i::HK 1.0 (a+b)") || inlineGroup.Type != "select" ||
+		len(inlineGroup.Proxies) != 1 || inlineGroup.Proxies[0] != "HK 1.0 (a+b)" ||
+		len(inlineGroup.Use) != 0 || inlineGroup.Filter != "" {
+		t.Fatalf("inline group = %+v", inlineGroup)
 	}
 	providerGroup := doc.ProxyGroups[2]
 	if len(providerGroup.Use) != 1 || providerGroup.Use[0] != "sub" || providerGroup.Filter != "^US$" {
