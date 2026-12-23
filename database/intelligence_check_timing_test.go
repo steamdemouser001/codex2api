@@ -3,8 +3,6 @@ package database
 import (
 	"testing"
 	"time"
-
-	ic "github.com/codex2api/internal/intelligencecheck"
 )
 
 func TestIntelligenceCheckRepeatedEnablePreservesDue(t *testing.T) {

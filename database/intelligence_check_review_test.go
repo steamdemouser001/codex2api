@@ -3,7 +3,6 @@ package database
 import (
 	"context"
 	"database/sql"
-	ic "github.com/codex2api/internal/intelligencecheck"
 	"strings"
 	"testing"
 	"time"
