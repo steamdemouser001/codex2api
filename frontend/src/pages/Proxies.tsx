@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo, useRef, memo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Globe,
-  Plus,
   Trash2,
   Play,
   MapPin,
@@ -40,7 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { api, type ProxyRow } from "../api";
+import { api, type MihomoStatus, type ProxyRow } from "../api";
 import type { AccountRow, CodexEgressSummary, ProxyRiskScoreSnapshot, ProxyRiskScoringJob, ProxyRiskScoringProfile } from "../types";
 import ChannelLogo from "../components/ChannelLogo";
 import Modal from "../components/Modal";
@@ -62,6 +61,21 @@ import {
   readProxyBatchTestSSE,
 } from "../lib/proxyTestState";
 import { getErrorMessage } from "../utils/error";
+import {
+  MIHOMO_STATUS_POLL_INTERVAL_MS,
+  canTriggerMihomoSync,
+  cleanableErrorProxyCount,
+  deletableProxyIDs,
+  isMihomoProxy,
+  isProxyDeletable,
+  isProxyUrlEditable,
+  mihomoConnectionState,
+  mihomoNodeCountsChanged,
+  proxyMatchesQuery,
+  proxySourceKind,
+  resolveProxyEmptyView,
+  shouldStartMihomoPolling,
+} from "../lib/proxyMihomo";
 import { cn } from "@/lib/utils";
 
 const PROXY_SCHEMES = ["http:", "https:", "socks5:", "socks5h:"];
@@ -204,6 +218,42 @@ function SchemeBadge({ scheme }: { scheme: string }) {
     >
       {scheme}
     </span>
+  );
+}
+
+function ProxySourceBadges({ proxy }: { proxy: ProxyRow }) {
+  const { t } = useTranslation();
+  const isMihomo = proxySourceKind(proxy) === "mihomo";
+  return (
+    <>
+      <span
+        className={cn(
+          "inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold",
+          isMihomo
+            ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : "border-border bg-muted/40 text-muted-foreground",
+        )}
+        title={isMihomo ? t("proxies.mihomoManagedHint") : t("proxies.sourceLabel")}
+      >
+        {isMihomo ? t("proxies.sourceMihomo") : t("proxies.sourceManual")}
+      </span>
+      {proxy.provider ? (
+        <span
+          className="inline-flex max-w-[140px] items-center truncate rounded border border-sky-500/20 bg-sky-500/5 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+          title={proxy.provider}
+        >
+          {proxy.provider}
+        </span>
+      ) : null}
+      {proxy.node_type ? (
+        <span
+          className="inline-flex max-w-[140px] items-center truncate rounded border border-purple-500/20 bg-purple-500/5 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 dark:text-purple-300"
+          title={proxy.node_type}
+        >
+          {proxy.node_type}
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -449,10 +499,11 @@ export default function Proxies() {
   const [poolEnabled, setPoolEnabled] = useState(false);
   // Resin 启用时代理池对 Codex 渠道整层失效,页面顶部必须明说(issue #679)。
   const [codexEgress, setCodexEgress] = useState<CodexEgressSummary | null>(null);
-  const [showAdd, setShowAdd] = useState(false);
-  const [addInput, setAddInput] = useState("");
-  const [addLabel, setAddLabel] = useState("");
-  const [addLoading, setAddLoading] = useState(false);
+  const [mihomoStatus, setMihomoStatus] = useState<MihomoStatus | null>(null);
+  const [mihomoStatusError, setMihomoStatusError] = useState<string | null>(null);
+  const [mihomoSyncing, setMihomoSyncing] = useState(false);
+  const mihomoStatusRef = useRef<MihomoStatus | null>(null);
+  const mihomoConfigured = mihomoStatus?.configured === true;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [testingIds, setTestingIds] = useState<Set<number>>(new Set());
   const [testAllLoading, setTestAllLoading] = useState(false);
@@ -565,15 +616,26 @@ export default function Proxies() {
 
   const reload = useCallback(async () => {
     try {
-      const [proxyRes, settingsRes, riskRes] = await Promise.all([
+      const [proxyRes, settingsRes, riskRes, mihomoRes] = await Promise.all([
         api.listProxies(),
         api.getSettings(),
         api.listProxyRiskScoringProfiles().catch(() => ({ profiles: [] as ProxyRiskScoringProfile[] })),
+        api
+          .getMihomoStatus()
+          .then((status) => ({ ok: true as const, status }))
+          .catch((error: unknown) => ({ ok: false as const, error: getErrorMessage(error) })),
       ]);
       setProxies(proxyRes.proxies);
       setPoolEnabled(settingsRes.proxy_pool_enabled);
       setCodexEgress(settingsRes.codex_egress ?? null);
       setRiskProfiles(riskRes.profiles ?? []);
+      if (mihomoRes.ok) {
+        mihomoStatusRef.current = mihomoRes.status;
+        setMihomoStatus(mihomoRes.status);
+        setMihomoStatusError(null);
+      } else {
+        setMihomoStatusError(mihomoRes.error);
+      }
     } catch (error) {
       showToast(
         t("proxies.loadFailed", { error: getErrorMessage(error) }),
@@ -583,9 +645,57 @@ export default function Proxies() {
     setLoading(false);
   }, [showToast, t]);
 
+  const refreshMihomoStatus = useCallback(async (syncListOnNodeChange = false) => {
+    try {
+      const next = await api.getMihomoStatus();
+      const previous = mihomoStatusRef.current;
+      mihomoStatusRef.current = next;
+      setMihomoStatus(next);
+      setMihomoStatusError(null);
+      if (syncListOnNodeChange && mihomoNodeCountsChanged(previous, next)) {
+        await reload();
+      }
+    } catch (error) {
+      setMihomoStatusError(getErrorMessage(error));
+    }
+  }, [reload]);
+
   useEffect(() => {
     reload();
   }, [reload]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: number | null = null;
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startPolling = () => {
+      if (!mihomoConfigured || timer !== null) return;
+      timer = window.setInterval(() => {
+        void refreshMihomoStatus(true);
+      }, MIHOMO_STATUS_POLL_INTERVAL_MS);
+    };
+    const handleVisibilityChange = () => {
+      if (shouldStartMihomoPolling(document.visibilityState, mihomoConfigured)) {
+        startPolling();
+        void refreshMihomoStatus(true);
+      } else {
+        stopPolling();
+      }
+    };
+    if (shouldStartMihomoPolling(document.visibilityState, mihomoConfigured)) {
+      startPolling();
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [mihomoConfigured, refreshMihomoStatus]);
 
   const counts = useMemo(() => {
     let enabled = 0;
@@ -618,13 +728,7 @@ export default function Proxies() {
       if (riskFilter === "high" && (!risk || !["high", "very high"].includes(risk.risk_level))) return false;
       if (riskFilter === "very_high" && (!risk || risk.risk_level !== "very high")) return false;
 
-      if (q) {
-        const matchUrl = p.url.toLowerCase().includes(q);
-        const matchLabel = p.label?.toLowerCase().includes(q) ?? false;
-        const matchIp = p.test_ip?.toLowerCase().includes(q) ?? false;
-        const matchLoc = p.test_location?.toLowerCase().includes(q) ?? false;
-        if (!matchUrl && !matchLabel && !matchIp && !matchLoc) return false;
-      }
+      if (q && !proxyMatchesQuery(p, q)) return false;
       return true;
     });
   }, [proxies, query, riskFilter, statusFilter]);
@@ -918,34 +1022,9 @@ export default function Proxies() {
     riskPollCancelledRef.current = true;
   }, []);
 
-  const handleAdd = async () => {
-    const urls = addInput
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (urls.length === 0) return;
-    const invalidUrl = urls.find((url) => !validateProxyInput(url));
-    if (invalidUrl) {
-      showToast(t("proxies.invalidProxyUrl"), "error");
-      return;
-    }
-    setAddLoading(true);
-    try {
-      await api.addProxies({ urls, label: addLabel });
-      setAddInput("");
-      setAddLabel("");
-      setShowAdd(false);
-      await reload();
-    } catch (error) {
-      showToast(
-        t("proxies.addFailed", { error: getErrorMessage(error) }),
-        "error",
-      );
-    }
-    setAddLoading(false);
-  };
-
   const handleDelete = async (id: number) => {
+    const target = proxies.find((p) => p.id === id);
+    if (target && !isProxyDeletable(target)) return;
     try {
       await api.deleteProxy(id);
       await reload();
@@ -958,9 +1037,13 @@ export default function Proxies() {
   };
 
   const handleBatchDelete = async () => {
-    if (selected.size === 0) return;
+    const ids = deletableProxyIDs(proxies, selected);
+    if (ids.length === 0) {
+      setSelected(new Set());
+      return;
+    }
     try {
-      await api.batchDeleteProxies([...selected]);
+      await api.batchDeleteProxies(ids);
       setSelected(new Set());
       await reload();
     } catch (error) {
@@ -972,6 +1055,7 @@ export default function Proxies() {
   };
 
   const startEdit = (p: ProxyRow) => {
+    if (!isProxyUrlEditable(p)) return;
     setEditingProxy(p);
     setEditUrl(p.url);
     setEditLabel(p.label || "");
@@ -1008,6 +1092,38 @@ export default function Proxies() {
       await reload();
     } catch {
       /* ignore */
+    }
+  };
+
+  const handleMihomoSync = async () => {
+    if (mihomoSyncing) return;
+    setMihomoSyncing(true);
+    try {
+      const result = await api.syncMihomo();
+      if (result.status) {
+        mihomoStatusRef.current = result.status;
+        setMihomoStatus(result.status);
+        setMihomoStatusError(null);
+      }
+      showToast(
+        result.message?.trim() ||
+          t("proxies.mihomoSyncSuccess", {
+            inserted: result.inserted ?? 0,
+            updated: result.updated ?? 0,
+            retired: result.retired ?? 0,
+            skipped: result.skipped ?? 0,
+          }),
+        "success",
+      );
+      await reload();
+    } catch (error) {
+      showToast(
+        t("proxies.mihomoSyncFailed", { error: getErrorMessage(error) }),
+        "error",
+      );
+      await refreshMihomoStatus();
+    } finally {
+      setMihomoSyncing(false);
     }
   };
 
@@ -1164,13 +1280,14 @@ export default function Proxies() {
   };
 
   const errorCount = counts.error;
+  const cleanableErrorCount = cleanableErrorProxyCount(proxies);
   const testsRunning = testAllLoading || testingIds.size > 0;
 
   const handleCleanErrors = async () => {
-    if (errorCount === 0 || testsRunning || cleaningErrors) return;
+    if (cleanableErrorCount === 0 || testsRunning || cleaningErrors) return;
     const confirmed = await confirm({
       title: t("proxies.cleanErrorTitle"),
-      description: t("proxies.cleanErrorDesc", { count: errorCount }),
+      description: t("proxies.cleanErrorDesc", { count: cleanableErrorCount }),
       confirmText: t("proxies.cleanErrorConfirm"),
       tone: "destructive",
       confirmVariant: "destructive",
@@ -1198,19 +1315,21 @@ export default function Proxies() {
     }
   };
 
+  const selectablePagedProxies = pagedProxies.filter((p) => isProxyDeletable(p));
   const allSelected =
-    pagedProxies.length > 0 && pagedProxies.every((p) => selected.has(p.id));
+    selectablePagedProxies.length > 0 &&
+    selectablePagedProxies.every((p) => selected.has(p.id));
   const toggleSelectAll = () => {
     if (allSelected) {
       setSelected((prev) => {
         const next = new Set(prev);
-        pagedProxies.forEach((p) => next.delete(p.id));
+        selectablePagedProxies.forEach((p) => next.delete(p.id));
         return next;
       });
     } else {
       setSelected((prev) => {
         const next = new Set(prev);
-        pagedProxies.forEach((p) => next.add(p.id));
+        selectablePagedProxies.forEach((p) => next.add(p.id));
         return next;
       });
     }
@@ -1228,11 +1347,38 @@ export default function Proxies() {
     { id: "untested", label: t("proxies.filterUntested"), count: counts.untested },
   ];
 
-  const addInputStats = useMemo(() => {
-    const lines = addInput.split("\n").map((s) => s.trim()).filter(Boolean);
-    const valid = lines.filter((line) => validateProxyInput(line)).length;
-    return { total: lines.length, valid };
-  }, [addInput]);
+  const mihomoState = mihomoConnectionState(mihomoStatus);
+  const mihomoReachable = mihomoState === "connected";
+  const mihomoSyncDisabled =
+    mihomoSyncing || (!mihomoStatusError && !canTriggerMihomoSync(mihomoStatus));
+  const mihomoPanelError = mihomoStatusError
+    ? t("proxies.mihomoStatusFetchFailedDetail", { error: mihomoStatusError })
+    : mihomoStatus?.last_error?.trim()
+      ? `${t("proxies.mihomoLastError")}: ${mihomoStatus.last_error.trim()}`
+      : "";
+  const mihomoHint = mihomoStatusError
+    ? t("proxies.mihomoStatusFetchFailed")
+    : mihomoState === "unconfigured"
+      ? t("proxies.mihomoNotConfiguredHint")
+      : mihomoState === "unreachable"
+        ? t("proxies.mihomoUnreachableHint")
+        : mihomoState === "connected"
+          ? t("proxies.mihomoSourceDesc")
+          : t("proxies.mihomoStatusChecking");
+  const hasAnyProxies = proxies.length > 0;
+  const emptyProxyView = resolveProxyEmptyView(proxies.length, filteredProxies.length);
+  const noProxiesHint = mihomoStatusError
+    ? t("proxies.mihomoStatusFetchFailedDetail", { error: mihomoStatusError })
+    : mihomoState === "unconfigured"
+      ? t("proxies.mihomoNotConfiguredHint")
+      : mihomoState === "unreachable"
+        ? t("proxies.mihomoUnreachableHint")
+        : t("proxies.noProxiesDesc");
+  const poolUnavailableHint = !hasAnyProxies
+    ? noProxiesHint
+    : !canEnable
+      ? t("proxies.noEnabledProxyHint")
+      : t("proxies.poolFailClosedHint");
 
   return (
     <div className="proxies-page space-y-5">
@@ -1277,14 +1423,130 @@ export default function Proxies() {
                   })
                 : t("proxies.testAll")}
             </Button>
-
-            <Button size="sm" onClick={() => setShowAdd(!showAdd)}>
-              {showAdd ? <X className="size-3.5" /> : <Plus className="size-3.5" />}
-              {t("proxies.addProxy")}
-            </Button>
           </>
         }
       />
+
+      {/* Mihomo Node Source Panel */}
+      <section
+        className="proxies-control-card"
+        data-active={!mihomoStatusError && mihomoReachable}
+        aria-label={t("proxies.mihomoSourceTitle")}
+      >
+        <div className="proxies-control-head">
+          <div className="proxies-control-identity">
+            <span className="proxies-control-icon" aria-hidden="true">
+              <Activity className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="proxies-control-title">
+                <span>{t("proxies.mihomoSourceTitle")}</span>
+                {mihomoStatusError ? (
+                  <ValuePill tone="danger" dot>
+                    {t("proxies.mihomoStatusFetchFailed")}
+                  </ValuePill>
+                ) : mihomoStatus ? (
+                  <>
+                    <ValuePill tone={mihomoConfigured ? "success" : "neutral"} dot={mihomoConfigured}>
+                      {mihomoConfigured ? t("proxies.mihomoStatusConfigured") : t("proxies.mihomoStatusNotConfigured")}
+                    </ValuePill>
+                    {mihomoConfigured ? (
+                      <ValuePill tone={mihomoReachable ? "success" : "danger"} dot pulse={mihomoReachable}>
+                        {mihomoReachable
+                          ? t("proxies.mihomoStatusReachable")
+                          : t("proxies.mihomoStatusUnreachable")}
+                      </ValuePill>
+                    ) : null}
+                  </>
+                ) : (
+                  <ValuePill tone="neutral" dot>
+                    {t("proxies.mihomoStatusChecking")}
+                  </ValuePill>
+                )}
+              </div>
+              <p className="proxies-control-desc">{mihomoHint}</p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 shrink-0 gap-1.5 text-xs"
+            onClick={() => void handleMihomoSync()}
+            disabled={mihomoSyncDisabled}
+            title={
+              !mihomoStatusError && mihomoStatus?.configured === false
+                ? t("proxies.mihomoNotConfiguredHint")
+                : undefined
+            }
+          >
+            {mihomoSyncing ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="size-3.5" />
+            )}
+            {mihomoSyncing ? t("proxies.mihomoSyncing") : t("proxies.mihomoSyncNow")}
+          </Button>
+        </div>
+
+        {mihomoConfigured && mihomoStatus && !mihomoStatusError ? (
+          <div className="grid gap-x-6 gap-y-2 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("proxies.mihomoVersion")}
+              </div>
+              <div className="mt-0.5 font-mono font-medium text-foreground">
+                {mihomoStatus.version || "-"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("proxies.mihomoNodeCount")}
+              </div>
+              <div className="mt-0.5 font-mono font-semibold tabular-nums text-foreground">
+                {mihomoStatus.node_count ?? 0}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("proxies.mihomoPortsUsed")}
+              </div>
+              <div className="mt-0.5 font-mono font-semibold tabular-nums text-foreground">
+                {mihomoStatus.ports_used ?? 0} / {mihomoStatus.port_count ?? "-"}
+                {mihomoStatus.port_base ? (
+                  <span className="ml-1 font-normal text-muted-foreground">
+                    ({t("proxies.mihomoPortBase")} {mihomoStatus.port_base})
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("proxies.mihomoLastSuccess")}
+              </div>
+              <div className="mt-0.5 font-medium text-foreground">
+                {formatProxyRiskTime(mihomoStatus.last_success_at)}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground sm:col-span-2 lg:col-span-4">
+              <span>
+                {t("proxies.mihomoLastAttempt")}: {formatProxyRiskTime(mihomoStatus.last_attempt_at)}
+              </span>
+              {(mihomoStatus.skipped ?? 0) > 0 ? (
+                <ValuePill tone="warning">
+                  {t("proxies.mihomoSkippedNodes", { count: mihomoStatus.skipped ?? 0 })}
+                </ValuePill>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {mihomoPanelError ? (
+          <div className="flex items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/8 px-3.5 py-2.5 text-xs leading-relaxed text-destructive">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">{mihomoPanelError}</span>
+          </div>
+        ) : null}
+      </section>
 
       {/* Two-Card Control Deck: Proxy Pool Switch & Risk Scoring Engine */}
       <div className="proxies-control-deck">
@@ -1293,7 +1555,7 @@ export default function Proxies() {
           data-active={poolEnabled}
           title={
             !canEnable && !poolEnabled
-              ? t("proxies.addFirstProxy")
+              ? poolUnavailableHint
               : t("proxies.poolFailClosedHint")
           }
         >
@@ -1311,7 +1573,7 @@ export default function Proxies() {
                 </div>
                 <p className="proxies-control-desc">
                   {!canEnable && !poolEnabled
-                    ? t("proxies.addFirstProxy")
+                    ? poolUnavailableHint
                     : t("proxies.poolFailClosedHint")}
                 </p>
               </div>
@@ -1338,7 +1600,7 @@ export default function Proxies() {
               variant="outline"
               size="sm"
               onClick={handleCleanErrors}
-              disabled={errorCount === 0 || cleaningErrors || testsRunning}
+              disabled={cleanableErrorCount === 0 || cleaningErrors || testsRunning}
               className="h-8 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
             >
               {cleaningErrors ? (
@@ -1348,7 +1610,7 @@ export default function Proxies() {
               )}
               {cleaningErrors
                 ? t("proxies.cleaningErrors")
-                : t("proxies.cleanErrors", { count: errorCount })}
+                : t("proxies.cleanErrors", { count: cleanableErrorCount })}
             </Button>
           </div>
         </section>
@@ -1469,80 +1731,6 @@ export default function Proxies() {
           </div>
         </div>
       ) : null}
-
-      {/* Add Panel */}
-      {showAdd && (
-        <div className="proxies-add-card animate-image-studio-fade-in">
-          <div className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <span className="flex size-9 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
-                  <Plus className="size-4" />
-                </span>
-                <div>
-                  <h4 className="text-sm font-semibold text-foreground">
-                    {t("proxies.addProxyTitle")}
-                  </h4>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {t("proxies.addProxyDesc")}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {addInputStats.total > 0 ? (
-                  <ValuePill tone={addInputStats.valid === addInputStats.total ? "success" : "warning"}>
-                    {addInputStats.valid} / {addInputStats.total}
-                  </ValuePill>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs"
-                  onClick={() => setAddInput("socks5://127.0.0.1:1080\nhttp://user:pass@1.2.3.4:8080")}
-                >
-                  <RotateCcw className="size-3" />
-                  {t("proxies.insertTemplate")}
-                </Button>
-                {addInput ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 text-xs text-muted-foreground"
-                    onClick={() => setAddInput("")}
-                  >
-                    {t("proxies.clearAll")}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-            <textarea
-              value={addInput}
-              onChange={(e) => setAddInput(e.target.value)}
-              placeholder={"http://user:pass@ip:port\nsocks5://ip:port"}
-              className="h-32 w-full resize-none rounded-xl border border-input bg-background/80 px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground focus:border-primary focus:ring-[3px] focus:ring-primary/15"
-            />
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-              <Input
-                type="text"
-                value={addLabel}
-                onChange={(e) => setAddLabel(e.target.value)}
-                placeholder={t("proxies.labelPlaceholder")}
-                className="h-10 flex-1 rounded-xl"
-              />
-              <Button
-                onClick={handleAdd}
-                disabled={addLoading || !addInput.trim()}
-                className="h-10 rounded-xl px-5"
-              >
-                {addLoading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
-                {addLoading ? t("proxies.adding") : t("proxies.confirmAdd")}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* KPI Overview Cards */}
       {loading ? (
@@ -1762,13 +1950,17 @@ export default function Proxies() {
                 />
               ))}
             </div>
-          ) : filteredProxies.length === 0 ? (
+          ) : emptyProxyView !== "list" ? (
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-16 text-center text-muted-foreground">
               <span className="flex size-12 items-center justify-center rounded-2xl border border-border bg-muted/35 text-muted-foreground/80 shadow-sm">
-                <Globe className="size-5" />
+                {emptyProxyView === "no-match" ? <Search className="size-5" /> : <Globe className="size-5" />}
               </span>
-              <p className="text-sm font-semibold text-foreground">{t("proxies.noProxies")}</p>
-              <p className="max-w-sm text-xs leading-relaxed">{t("proxies.noProxiesDesc")}</p>
+              <p className="text-sm font-semibold text-foreground">
+                {emptyProxyView === "no-match" ? t("proxies.noMatchProxies") : t("proxies.noProxies")}
+              </p>
+              <p className="max-w-sm text-xs leading-relaxed">
+                {emptyProxyView === "no-match" ? t("proxies.noMatchProxiesDesc") : noProxiesHint}
+              </p>
             </div>
           ) : (
             <>
@@ -1784,17 +1976,28 @@ export default function Proxies() {
                       className="proxies-mobile-card"
                     >
                       <div className="flex items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={selected.has(p.id)}
-                          onChange={() => {
-                            const next = new Set(selected);
-                            if (next.has(p.id)) next.delete(p.id);
-                            else next.add(p.id);
-                            setSelected(next);
-                          }}
-                          className="mt-1 size-4 rounded"
-                        />
+                        {isMihomoProxy(p) ? (
+                          <input
+                            type="checkbox"
+                            disabled
+                            readOnly
+                            checked={false}
+                            title={t("proxies.mihomoManagedHint")}
+                            className="mt-1 size-4 cursor-not-allowed rounded opacity-40"
+                          />
+                        ) : (
+                          <input
+                            type="checkbox"
+                            checked={selected.has(p.id)}
+                            onChange={() => {
+                              const next = new Set(selected);
+                              if (next.has(p.id)) next.delete(p.id);
+                              else next.add(p.id);
+                              setSelected(next);
+                            }}
+                            className="mt-1 size-4 rounded"
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-2">
                             <SchemeBadge scheme={scheme} />
@@ -1834,6 +2037,7 @@ export default function Proxies() {
                           </div>
 
                           <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                            <ProxySourceBadges proxy={p} />
                             <ProxyStatusBadge proxy={p} />
                             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
                               <Users className="size-3" />
@@ -1873,15 +2077,17 @@ export default function Proxies() {
                               <Link2 className="size-3.5" />
                               {t("proxies.bindAccounts")}
                             </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => startEdit(p)}
-                              className="min-h-9 flex-1"
-                            >
-                              <Pencil className="size-3.5" />
-                              {t("proxies.editProxy")}
-                            </Button>
+                            {!isMihomoProxy(p) ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => startEdit(p)}
+                                className="min-h-9 flex-1"
+                              >
+                                <Pencil className="size-3.5" />
+                                {t("proxies.editProxy")}
+                              </Button>
+                            ) : null}
                             <Button
                               variant="outline"
                               size="sm"
@@ -1911,15 +2117,17 @@ export default function Proxies() {
                                 ? t("proxies.disableAction")
                                 : t("proxies.enableAction")}
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => handleDelete(p.id)}
-                              className="min-h-9 text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
-                              title={t("common.delete")}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
+                            {!isMihomoProxy(p) ? (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => handleDelete(p.id)}
+                                className="min-h-9 text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
+                                title={t("common.delete")}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -1953,7 +2161,13 @@ export default function Proxies() {
                           type="checkbox"
                           checked={allSelected}
                           onChange={toggleSelectAll}
-                          className="size-4 rounded"
+                          disabled={selectablePagedProxies.length === 0}
+                          title={
+                            selectablePagedProxies.length === 0
+                              ? t("proxies.mihomoManagedHint")
+                              : undefined
+                          }
+                          className="size-4 rounded disabled:cursor-not-allowed disabled:opacity-40"
                         />
                       </TableHead>
                       <TableHead className="w-[400px] min-w-[400px]">{t("proxies.colUrl")}</TableHead>
@@ -1979,53 +2193,69 @@ export default function Proxies() {
                       return (
                         <TableRow key={p.id} className={cn("transition-colors duration-700", riskRecentIds.has(p.id) && "bg-sky-500/10")}>
                           <TableCell>
-                            <input
-                              type="checkbox"
-                              checked={selected.has(p.id)}
-                              onChange={() => {
-                                const next = new Set(selected);
-                                if (next.has(p.id)) next.delete(p.id);
-                                else next.add(p.id);
-                                setSelected(next);
-                              }}
-                              className="size-4 rounded"
-                            />
+                            {isMihomoProxy(p) ? (
+                              <input
+                                type="checkbox"
+                                disabled
+                                readOnly
+                                checked={false}
+                                title={t("proxies.mihomoManagedHint")}
+                                className="size-4 cursor-not-allowed rounded opacity-40"
+                              />
+                            ) : (
+                              <input
+                                type="checkbox"
+                                checked={selected.has(p.id)}
+                                onChange={() => {
+                                  const next = new Set(selected);
+                                  if (next.has(p.id)) next.delete(p.id);
+                                  else next.add(p.id);
+                                  setSelected(next);
+                                }}
+                                className="size-4 rounded"
+                              />
+                            )}
                           </TableCell>
                           <TableCell className="w-[400px] min-w-[400px] max-w-[400px]">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <SchemeBadge scheme={scheme} />
-                              {p.label ? (
-                                <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
-                                  {p.label}
+                            <div className="flex min-w-0 flex-col gap-1">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <SchemeBadge scheme={scheme} />
+                                {p.label ? (
+                                  <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                                    {p.label}
+                                  </span>
+                                ) : null}
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  onClick={() => {
+                                    setRevealedIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(p.id)) next.delete(p.id);
+                                      else next.add(p.id);
+                                      return next;
+                                    });
+                                  }}
+                                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                                  title={
+                                    revealedIds.has(p.id)
+                                      ? t("proxies.hideProxyUrl")
+                                      : t("proxies.showProxyUrl")
+                                  }
+                                >
+                                  {revealedIds.has(p.id) ? (
+                                    <EyeOff className="size-3.5" />
+                                  ) : (
+                                    <Eye className="size-3.5" />
+                                  )}
+                                </Button>
+                                <span className="min-w-0 flex-1 truncate whitespace-nowrap font-mono text-[13px] font-medium text-foreground" title={revealedIds.has(p.id) ? p.url : maskUrl(p.url)}>
+                                  {revealedIds.has(p.id) ? p.url : maskUrl(p.url)}
                                 </span>
-                              ) : null}
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={() => {
-                                  setRevealedIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(p.id)) next.delete(p.id);
-                                    else next.add(p.id);
-                                    return next;
-                                  });
-                                }}
-                                className="shrink-0 text-muted-foreground hover:text-foreground"
-                                title={
-                                  revealedIds.has(p.id)
-                                    ? t("proxies.hideProxyUrl")
-                                    : t("proxies.showProxyUrl")
-                                }
-                              >
-                                {revealedIds.has(p.id) ? (
-                                  <EyeOff className="size-3.5" />
-                                ) : (
-                                  <Eye className="size-3.5" />
-                                )}
-                              </Button>
-                              <span className="min-w-0 flex-1 truncate whitespace-nowrap font-mono text-[13px] font-medium text-foreground" title={revealedIds.has(p.id) ? p.url : maskUrl(p.url)}>
-                                {revealedIds.has(p.id) ? p.url : maskUrl(p.url)}
-                              </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <ProxySourceBadges proxy={p} />
+                              </div>
                             </div>
                           </TableCell>
                           <TableCell className="w-[130px] min-w-[130px]">
@@ -2099,15 +2329,17 @@ export default function Proxies() {
                                 <Link2 className="size-3.5" />
                                 {t("proxies.bind")}
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                onClick={() => startEdit(p)}
-                                className="text-muted-foreground hover:text-foreground"
-                                title={t("proxies.editProxy")}
-                              >
-                                <Pencil className="size-3.5" />
-                              </Button>
+                              {!isMihomoProxy(p) ? (
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  onClick={() => startEdit(p)}
+                                  className="text-muted-foreground hover:text-foreground"
+                                  title={t("proxies.editProxy")}
+                                >
+                                  <Pencil className="size-3.5" />
+                                </Button>
+                              ) : null}
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
@@ -2139,15 +2371,17 @@ export default function Proxies() {
                               >
                                 <Power className="size-3.5" />
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                onClick={() => handleDelete(p.id)}
-                                className="text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
-                                title={t("common.delete")}
-                              >
-                                <Trash2 className="size-3.5" />
-                              </Button>
+                              {!isMihomoProxy(p) ? (
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  onClick={() => handleDelete(p.id)}
+                                  className="text-destructive hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/10"
+                                  title={t("common.delete")}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              ) : null}
                             </div>
                           </TableCell>
                         </TableRow>

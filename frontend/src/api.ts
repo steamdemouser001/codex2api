@@ -1990,6 +1990,10 @@ export const api = {
   // Proxies
   listProxies: () =>
     request<{ proxies: ProxyRow[] }>('/proxies'),
+  getMihomoStatus: () =>
+    request<MihomoStatus>('/mihomo/status'),
+  syncMihomo: () =>
+    request<MihomoSyncResult>('/mihomo/sync', { method: 'POST' }),
   addProxies: (data: { urls?: string[]; url?: string; label?: string }) =>
     request<{ message: string; inserted: number; total: number }>('/proxies', { method: 'POST', body: JSON.stringify(data) }),
   deleteProxy: (id: number) =>
@@ -2046,6 +2050,38 @@ export interface ProxyRow {
   risk_score?: ProxyRiskScoreSnapshot | null
   /** 绑定到该代理的账号数(服务端聚合,前端免拉全量账号)。 */
   bound_count: number
+  /** 代理来源；缺省按手动代理兼容处理。 */
+  source?: 'manual' | 'mihomo'
+  /** mihomo 节点稳定标识（仅 mihomo 节点）。 */
+  node_key?: string
+  /** 节点提供方/机场标识（仅 mihomo 节点）。 */
+  provider?: string
+  /** 节点类型，如 shadowsocks / vmess（仅 mihomo 节点）。 */
+  node_type?: string
+}
+
+export interface MihomoStatus {
+  configured: boolean
+  reachable: boolean
+  version?: string
+  node_count: number
+  ports_used: number
+  port_base?: number
+  port_count?: number
+  skipped?: number
+  runtime_reloaded?: boolean
+  last_attempt_at?: string | null
+  last_success_at?: string | null
+  last_error?: string
+}
+
+export interface MihomoSyncResult {
+  message: string
+  inserted: number
+  updated: number
+  retired: number
+  skipped: number
+  status?: MihomoStatus
 }
 
 export interface AutoBalanceProxiesResult {
