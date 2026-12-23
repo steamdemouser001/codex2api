@@ -97,6 +97,59 @@ func (c *CacheConfig) Label() string {
 	return "Redis"
 }
 
+// MihomoConfig codex2api 专用 mihomo 容器对接配置（CODEX_MIHOMO_* 环境变量）。
+// Secret 属于敏感信息，不得写入日志或管理接口响应。
+type MihomoConfig struct {
+	APIURL              string
+	Secret              string
+	SharedDir           string
+	RemoteConfigDir     string
+	ProxyHost           string
+	PortBase            int
+	PortCount           int
+	SyncIntervalSeconds int
+}
+
+const (
+	DefaultMihomoPortBase         = 18101
+	DefaultMihomoPortCount        = 128
+	DefaultMihomoSyncIntervalSecs = 15
+	DefaultMihomoSharedDir        = "/app/mihomo"
+	DefaultMihomoRemoteConfigDir  = "/root/.config/mihomo"
+	DefaultMihomoProxyHost        = "mihomo"
+)
+
+// Configured 表示已设置 mihomo external-controller 地址（未设置时不启用同步）。
+func (m MihomoConfig) Configured() bool {
+	return strings.TrimSpace(m.APIURL) != ""
+}
+
+// LoadMihomoConfigFromEnv 解析 CODEX_MIHOMO_*；非法数值回退默认值，保持与其他可选配置一致。
+func LoadMihomoConfigFromEnv() MihomoConfig {
+	return MihomoConfig{
+		APIURL:              strings.TrimSpace(os.Getenv("CODEX_MIHOMO_API_URL")),
+		Secret:              strings.TrimSpace(os.Getenv("CODEX_MIHOMO_SECRET")),
+		SharedDir:           strings.TrimSpace(os.Getenv("CODEX_MIHOMO_SHARED_DIR")),
+		RemoteConfigDir:     strings.TrimSpace(os.Getenv("CODEX_MIHOMO_REMOTE_CONFIG_DIR")),
+		ProxyHost:           strings.TrimSpace(os.Getenv("CODEX_MIHOMO_PROXY_HOST")),
+		PortBase:            envPositiveInt("CODEX_MIHOMO_PORT_BASE", DefaultMihomoPortBase),
+		PortCount:           envPositiveInt("CODEX_MIHOMO_PORT_COUNT", DefaultMihomoPortCount),
+		SyncIntervalSeconds: envPositiveInt("CODEX_MIHOMO_SYNC_INTERVAL_SECONDS", DefaultMihomoSyncIntervalSecs),
+	}
+}
+
+func envPositiveInt(name string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
 // Config 全局核心环境配置（物理隔离的服务器参数）
 // 业务逻辑参数（如 ProxyURL，APIKeys，MaxConcurrency）已全部移至数据库 SystemSettings 进行化
 type Config struct {

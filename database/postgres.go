@@ -1767,12 +1767,21 @@ func (db *DB) migrate(ctx context.Context) error {
 			url        VARCHAR(500) NOT NULL UNIQUE,
 		label      VARCHAR(255) DEFAULT '',
 		enabled    BOOLEAN DEFAULT TRUE,
-		created_at TIMESTAMPTZ DEFAULT NOW()
+		created_at TIMESTAMPTZ DEFAULT NOW(),
+		source     VARCHAR(20) NOT NULL DEFAULT 'manual',
+		node_key   VARCHAR(255) DEFAULT '',
+		provider   VARCHAR(255) DEFAULT '',
+		node_type  VARCHAR(50) DEFAULT ''
 	);
 	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS test_ip VARCHAR(100) DEFAULT '';
 	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS test_location VARCHAR(255) DEFAULT '';
 	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS test_latency_ms INT DEFAULT 0;
 	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS test_status VARCHAR(20) NOT NULL DEFAULT 'untested';
+	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS source VARCHAR(20) NOT NULL DEFAULT 'manual';
+	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS node_key VARCHAR(255) DEFAULT '';
+	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS provider VARCHAR(255) DEFAULT '';
+	ALTER TABLE proxies ADD COLUMN IF NOT EXISTS node_type VARCHAR(50) DEFAULT '';
+	CREATE INDEX IF NOT EXISTS idx_proxies_node_key ON proxies(node_key);
 	UPDATE proxies
 	SET test_status = 'success'
 	WHERE COALESCE(test_status, 'untested') = 'untested'
@@ -3881,6 +3890,11 @@ const (
 
 var ErrProxyTestTargetChanged = errors.New("proxy test target changed")
 
+const (
+	ProxySourceManual = "manual"
+	ProxySourceMihomo = "mihomo"
+)
+
 // ProxyRow 代理行
 type ProxyRow struct {
 	ID            int64     `json:"id"`
@@ -3892,6 +3906,10 @@ type ProxyRow struct {
 	TestLocation  string    `json:"test_location"`
 	TestLatencyMs int       `json:"test_latency_ms"`
 	TestStatus    string    `json:"test_status"`
+	Source        string    `json:"source"`
+	NodeKey       string    `json:"node_key,omitempty"`
+	Provider      string    `json:"provider,omitempty"`
+	NodeType      string    `json:"node_type,omitempty"`
 	// BoundCount 是绑定到该代理的账号数,由列表接口按 proxy_url 聚合填充,
 	// 前端据此免拉全量账号(代理页大号池卡死问题)。
 	BoundCount int64                   `json:"bound_count"`
@@ -3957,7 +3975,7 @@ func (db *DB) CountAccountsByProxyURL(ctx context.Context) (map[string]int64, er
 
 // ListProxies 获取所有代理
 func (db *DB) ListProxies(ctx context.Context) ([]*ProxyRow, error) {
-	rows, err := db.conn.QueryContext(ctx, `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested') FROM proxies ORDER BY id`)
+	rows, err := db.conn.QueryContext(ctx, `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested'), COALESCE(source,'manual'), COALESCE(node_key,''), COALESCE(provider,''), COALESCE(node_type,'') FROM proxies ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -3967,7 +3985,7 @@ func (db *DB) ListProxies(ctx context.Context) ([]*ProxyRow, error) {
 	for rows.Next() {
 		p := &ProxyRow{}
 		var createdAtRaw interface{}
-		if err := rows.Scan(&p.ID, &p.URL, &p.Label, &p.Enabled, &createdAtRaw, &p.TestIP, &p.TestLocation, &p.TestLatencyMs, &p.TestStatus); err != nil {
+		if err := rows.Scan(&p.ID, &p.URL, &p.Label, &p.Enabled, &createdAtRaw, &p.TestIP, &p.TestLocation, &p.TestLatencyMs, &p.TestStatus, &p.Source, &p.NodeKey, &p.Provider, &p.NodeType); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, err = parseDBTimeValue(createdAtRaw)
@@ -3998,7 +4016,8 @@ func (db *DB) GetProxy(ctx context.Context, id int64) (*ProxyRow, error) {
 	err := db.conn.QueryRowContext(ctx, `
 		SELECT id, url, label, enabled, created_at,
 		       COALESCE(test_ip,''), COALESCE(test_location,''),
-		       COALESCE(test_latency_ms,0), COALESCE(test_status,'untested')
+		       COALESCE(test_latency_ms,0), COALESCE(test_status,'untested'),
+		       COALESCE(source,'manual'), COALESCE(node_key,''), COALESCE(provider,''), COALESCE(node_type,'')
 		FROM proxies
 		WHERE id = $1
 	`, id).Scan(
@@ -4011,6 +4030,10 @@ func (db *DB) GetProxy(ctx context.Context, id int64) (*ProxyRow, error) {
 		&p.TestLocation,
 		&p.TestLatencyMs,
 		&p.TestStatus,
+		&p.Source,
+		&p.NodeKey,
+		&p.Provider,
+		&p.NodeType,
 	)
 	if err != nil {
 		return nil, err
@@ -4030,7 +4053,8 @@ func (db *DB) ListProxiesByIDs(ctx context.Context, ids []int64) ([]*ProxyRow, e
 	query := fmt.Sprintf(`
 		SELECT id, url, label, enabled, created_at,
 		       COALESCE(test_ip,''), COALESCE(test_location,''),
-		       COALESCE(test_latency_ms,0), COALESCE(test_status,'untested')
+		       COALESCE(test_latency_ms,0), COALESCE(test_status,'untested'),
+		       COALESCE(source,'manual'), COALESCE(node_key,''), COALESCE(provider,''), COALESCE(node_type,'')
 		FROM proxies
 		WHERE id IN (%s)
 		ORDER BY id
@@ -4055,6 +4079,10 @@ func (db *DB) ListProxiesByIDs(ctx context.Context, ids []int64) ([]*ProxyRow, e
 			&p.TestLocation,
 			&p.TestLatencyMs,
 			&p.TestStatus,
+			&p.Source,
+			&p.NodeKey,
+			&p.Provider,
+			&p.NodeType,
 		); err != nil {
 			return nil, err
 		}
@@ -4069,9 +4097,9 @@ func (db *DB) ListProxiesByIDs(ctx context.Context, ids []int64) ([]*ProxyRow, e
 
 // ListEnabledProxies 获取已启用的代理
 func (db *DB) ListEnabledProxies(ctx context.Context) ([]*ProxyRow, error) {
-	query := `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested') FROM proxies WHERE enabled = true AND COALESCE(test_status,'untested') <> 'error' ORDER BY id`
+	query := `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested'), COALESCE(source,'manual'), COALESCE(node_key,''), COALESCE(provider,''), COALESCE(node_type,'') FROM proxies WHERE enabled = true AND COALESCE(test_status,'untested') <> 'error' ORDER BY id`
 	if db.isSQLite() {
-		query = `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested') FROM proxies WHERE enabled = 1 AND COALESCE(test_status,'untested') <> 'error' ORDER BY id`
+		query = `SELECT id, url, label, enabled, created_at, COALESCE(test_ip,''), COALESCE(test_location,''), COALESCE(test_latency_ms,0), COALESCE(test_status,'untested'), COALESCE(source,'manual'), COALESCE(node_key,''), COALESCE(provider,''), COALESCE(node_type,'') FROM proxies WHERE enabled = 1 AND COALESCE(test_status,'untested') <> 'error' ORDER BY id`
 	}
 	rows, err := db.conn.QueryContext(ctx, query)
 	if err != nil {
@@ -4083,7 +4111,7 @@ func (db *DB) ListEnabledProxies(ctx context.Context) ([]*ProxyRow, error) {
 	for rows.Next() {
 		p := &ProxyRow{}
 		var createdAtRaw interface{}
-		if err := rows.Scan(&p.ID, &p.URL, &p.Label, &p.Enabled, &createdAtRaw, &p.TestIP, &p.TestLocation, &p.TestLatencyMs, &p.TestStatus); err != nil {
+		if err := rows.Scan(&p.ID, &p.URL, &p.Label, &p.Enabled, &createdAtRaw, &p.TestIP, &p.TestLocation, &p.TestLatencyMs, &p.TestStatus, &p.Source, &p.NodeKey, &p.Provider, &p.NodeType); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, err = parseDBTimeValue(createdAtRaw)
@@ -4277,6 +4305,7 @@ func (db *DB) CleanErrorProxies(ctx context.Context) (ProxyErrorCleanupResult, e
 			SELECT id, TRIM(url)
 			FROM proxies
 			WHERE test_status = $1
+			  AND COALESCE(source, 'manual') = 'manual'
 			ORDER BY id`+lockClause,
 			ProxyTestStatusError,
 		)

@@ -454,7 +454,11 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 			test_ip TEXT DEFAULT '',
 			test_location TEXT DEFAULT '',
 			test_latency_ms INTEGER DEFAULT 0,
-			test_status TEXT NOT NULL DEFAULT 'untested'
+			test_status TEXT NOT NULL DEFAULT 'untested',
+			source TEXT NOT NULL DEFAULT 'manual',
+			node_key TEXT DEFAULT '',
+			provider TEXT DEFAULT '',
+			node_type TEXT DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS account_events (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -905,6 +909,10 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 		{"proxies", "test_location", "TEXT DEFAULT ''"},
 		{"proxies", "test_latency_ms", "INTEGER DEFAULT 0"},
 		{"proxies", "test_status", "TEXT NOT NULL DEFAULT 'untested'"},
+		{"proxies", "source", "TEXT NOT NULL DEFAULT 'manual'"},
+		{"proxies", "node_key", "TEXT DEFAULT ''"},
+		{"proxies", "provider", "TEXT DEFAULT ''"},
+		{"proxies", "node_type", "TEXT DEFAULT ''"},
 	}
 	for _, column := range columns {
 		if err := db.ensureSQLiteColumn(ctx, column.table, column.name, column.def); err != nil {
@@ -946,6 +954,7 @@ func (db *DB) migrateSQLite(ctx context.Context) error {
 
 	indexStatements := []string{
 		`CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);`,
+		`CREATE INDEX IF NOT EXISTS idx_proxies_node_key ON proxies(node_key);`,
 		`CREATE INDEX IF NOT EXISTS idx_accounts_platform ON accounts(platform);`,
 		`CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_until ON accounts(cooldown_until);`,
 		`CREATE INDEX IF NOT EXISTS idx_accounts_upstream_type_id ON accounts(LOWER(COALESCE(json_extract(credentials, '$.upstream_type'), '')), id);`,

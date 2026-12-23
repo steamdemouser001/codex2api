@@ -39,6 +39,7 @@ import (
 	"github.com/codex2api/database"
 	"github.com/codex2api/internal/imagestore"
 	ic "github.com/codex2api/internal/intelligencecheck"
+	"github.com/codex2api/internal/mihomo"
 	"github.com/codex2api/internal/openaiidentity"
 	"github.com/codex2api/internal/version"
 	"github.com/codex2api/proxy"
@@ -231,6 +232,11 @@ type Handler struct {
 	// Agent Identity 导入互斥锁：串行化 runtime_id 的数据库查重与插入，
 	// 防止并发请求在“检查不存在”后同时建号。
 	agentIdentityImportMu sync.Mutex
+
+	// mihomo 专用容器节点同步：周期任务由 main 通过 StartMihomoSync 启动。
+	mihomoManager   *mihomo.Manager
+	mihomoStartOnce sync.Once
+	mihomoWG        sync.WaitGroup
 }
 
 type responseCacheSettingsStore interface {
@@ -1106,6 +1112,7 @@ func NewHandler(store *auth.Store, db *database.DB, tc cache.TokenCache, rl *pro
 	if handler.imageProxy != nil {
 		handler.imageProxy.SetRuntimeCache(tc)
 	}
+	handler.mihomoManager = mihomo.NewManager(mihomo.ConfigFromEnv(), handler)
 	store.SetUsageProbeCompletionFunc(handler.invalidateAccountSnapshotCaches)
 	store.SetCodexModelRefreshHook(handler.queueCodexModelSyncAfterRefresh)
 	handler.refreshAccount = handler.refreshSingleAccount
@@ -1484,6 +1491,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.POST("/proxies/test", h.TestProxy)
 	api.POST("/proxies/test-all", h.TestAllProxies)
 	api.POST("/proxies/auto-balance", h.AutoBalanceProxies)
+	api.GET("/mihomo/status", h.GetMihomoStatus)
+	api.POST("/mihomo/sync", h.SyncMihomo)
 	api.GET("/proxy-risk-scoring/profiles", h.ListProxyRiskScoringProfiles)
 	api.POST("/proxy-risk-scoring/profiles", h.CreateProxyRiskScoringProfile)
 	api.PATCH("/proxy-risk-scoring/profiles/:profile_id", h.UpdateProxyRiskScoringProfile)
@@ -14157,6 +14166,20 @@ func (h *Handler) DeleteProxy(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 
+	existing, err := h.db.GetProxy(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(c, http.StatusNotFound, "代理不存在")
+			return
+		}
+		writeError(c, http.StatusInternalServerError, "获取代理信息失败")
+		return
+	}
+	if existing.Source == database.ProxySourceMihomo {
+		writeError(c, http.StatusConflict, "mihomo 节点由同步管理，不能删除")
+		return
+	}
+
 	result, err := h.db.RetireProxiesByIDs(ctx, []int64{id})
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "删除代理失败")
@@ -14200,14 +14223,6 @@ func (h *Handler) UpdateProxy(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	if req.URL != nil {
-		normalizedURL, err := normalizeManagedProxyURL(*req.URL)
-		if err != nil {
-			writeError(c, http.StatusBadRequest, "无效的代理 URL: "+err.Error())
-			return
-		}
-		req.URL = &normalizedURL
-	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
@@ -14220,6 +14235,18 @@ func (h *Handler) UpdateProxy(c *gin.Context) {
 		}
 		writeError(c, http.StatusInternalServerError, "获取代理信息失败")
 		return
+	}
+	if existing.Source == database.ProxySourceMihomo && (req.URL != nil || req.Label != nil) {
+		writeError(c, http.StatusConflict, "mihomo 节点元数据由同步管理，不能修改")
+		return
+	}
+	if req.URL != nil {
+		normalizedURL, err := normalizeManagedProxyURL(*req.URL)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "无效的代理 URL: "+err.Error())
+			return
+		}
+		req.URL = &normalizedURL
 	}
 	oldURL := strings.TrimSpace(existing.URL)
 
@@ -14274,7 +14301,39 @@ func (h *Handler) BatchDeleteProxies(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	result, err := h.db.RetireProxiesByIDs(ctx, req.IDs)
+	rows, err := h.db.ListProxiesByIDs(ctx, req.IDs)
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "获取代理信息失败")
+		return
+	}
+	byID := make(map[int64]*database.ProxyRow, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	deletableIDs := make([]int64, 0, len(req.IDs))
+	seen := make(map[int64]struct{}, len(req.IDs))
+	filteredMihomo := 0
+	for _, id := range req.IDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		row := byID[id]
+		if row == nil {
+			continue
+		}
+		if row.Source == database.ProxySourceMihomo {
+			filteredMihomo++
+			continue
+		}
+		deletableIDs = append(deletableIDs, id)
+	}
+	if len(deletableIDs) == 0 && filteredMihomo > 0 {
+		writeError(c, http.StatusConflict, fmt.Sprintf("mihomo 节点由同步管理，不能删除（已跳过 %d 个）", filteredMihomo))
+		return
+	}
+
+	result, err := h.db.RetireProxiesByIDs(ctx, deletableIDs)
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "批量删除失败")
 		return
@@ -14286,6 +14345,7 @@ func (h *Handler) BatchDeleteProxies(c *gin.Context) {
 			"error":   i18n.ForRequest(c.Request, "代理已删除，但代理池刷新失败"),
 			"deleted": result.Deleted,
 			"unbound": result.Unbound,
+			"skipped": filteredMihomo,
 		})
 		return
 	}
@@ -14293,6 +14353,7 @@ func (h *Handler) BatchDeleteProxies(c *gin.Context) {
 		"message": i18n.ForRequest(c.Request, fmt.Sprintf("已删除 %d 个代理", result.Deleted)),
 		"deleted": result.Deleted,
 		"unbound": result.Unbound,
+		"skipped": filteredMihomo,
 	})
 }
 

@@ -459,6 +459,8 @@ func main() {
 	adminHandler.StartPromptLogRetention(backgroundCtx)
 	// Responses API 渠道监控按账号启用，健康检查和倍率探测分别调度。
 	adminHandler.StartChannelMonitor(backgroundCtx)
+	// mihomo 专用容器节点同步：未配置 CODEX_MIHOMO_API_URL 时自动跳过。
+	adminHandler.StartMihomoSync(backgroundCtx)
 
 	// 版本闸与套餐闸上游同文案：版本抬升后旧版本下学到的模型不支持冷却作废（issue #793）。
 	proxy.OnCodexClientVersionRaised(func() {
@@ -776,6 +778,7 @@ func main() {
 	adminHandler.WaitScheduledConnectionTests()
 	adminHandler.WaitQualityTests()
 	adminHandler.WaitIntelligenceChecks()
+	adminHandler.WaitMihomoSync()
 	wsKeepalive.Stop()
 	wsrelay.ShutdownExecutor()
 	if !proxy.DrainResponseCacheBackendWrites(2 * time.Second) {
