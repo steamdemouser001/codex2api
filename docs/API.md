@@ -2685,22 +2685,38 @@ PUT 可只提交其中一部分可写预算，服务端会在数据库事务中�
   "proxies": [
     {
       "id": 1,
-      "url": "http://proxy1.example.com:8080",
-      "label": "US Proxy",
+      "url": "http://mihomo:18101",
+      "label": "HK 1",
       "enabled": true,
       "created_at": "2024-01-01T12:00:00Z",
       "test_ip": "1.2.3.4",
       "test_location": "United States·California·Los Angeles",
       "test_latency_ms": 150,
-      "test_status": "success"
+      "test_status": "success",
+      "source": "mihomo",
+      "node_key": "p:sub::HK 1",
+      "provider": "sub",
+      "node_type": "VLESS",
+      "bound_count": 0
     }
   ]
 }
 ```
 
+`ProxyRow` 新增来源相关字段（既有行迁移后默认 `manual`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `source` | string | 代理来源：`manual`（手动/历史行）或 `mihomo`（专用 mihomo 节点源同步） |
+| `node_key` | string（空值省略） | mihomo 节点稳定标识：provider 节点为 `p:<provider>::<name>`，内联节点为 `i::<name>`；手动代理为空 |
+| `provider` | string（空值省略） | mihomo 节点所属 provider/订阅标识；内联节点与手动代理为空 |
+| `node_type` | string（空值省略） | mihomo 节点类型显示名（如 `VLESS`、`Trojan`、`SS`）；手动代理为空 |
+
+代理页已移除手动「添加代理」入口和表单，改为展示节点源状态/同步面板与来源、provider、类型徽标；mihomo 行在页面中不可删除、不可编辑 URL 或标签。`POST /api/admin/proxies` 接口保留兼容，仍可新增手动代理（写入 `source=manual`）。服务端同时保护 mihomo 来源：`DELETE /api/admin/proxies/:id` 对 mihomo 行返回 HTTP `409`；`PATCH /api/admin/proxies/:id` 禁止修改 mihomo 行的 URL 或标签（`409`），仅允许修改 `enabled`；批量删除仅删除手动行，mihomo 行计入响应的 `skipped`；清理错误代理仅处理手动行。页面隐藏入口与服务端保护一致。节点同步语义见 [MIHOMO_PROXY.md](MIHOMO_PROXY.md)。
+
 #### POST /api/admin/proxies
 
-添加代理（支持批量）。
+添加代理（支持批量），写入的行 `source` 为 `manual`。
 
 **请求:**
 
@@ -2722,11 +2738,13 @@ PUT 可只提交其中一部分可写预算，服务端会在数据库事务中�
 
 #### DELETE /api/admin/proxies/:id
 
-删除代理，并清空仍引用该 URL 的账号绑定。提交后立即从当前进程的运行时代理池剔除；若数据库快照重载失败，接口返回 HTTP `500` 和已完成的 `deleted` / `unbound` 数量，但不会把已删除代理重新投入调度。
+删除手动代理，并清空仍引用该 URL 的账号绑定。mihomo 行（`source=mihomo`）由同步管理，删除返回 HTTP `409` `{"error": "mihomo 节点由同步管理，不能删除"}`（错误文本按请求语言翻译），不做任何修改；不存在的 ID 返回 `404`。提交后立即从当前进程的运行时代理池剔除；若数据库快照重载失败，接口返回 HTTP `500` 和已完成的 `deleted` / `unbound` 数量，但不会把已删除代理重新投入调度。
 
 #### PATCH /api/admin/proxies/:id
 
 更新代理。禁用会立刻从运行时代理池剔除该 URL，但保留账号上的 `proxy_url` 绑定——这些账号在重新启用前不会改走其它代理，也不会直连。修改 URL 时，仍指向旧 URL 的账号绑定会改写为新 URL。
+
+mihomo 行（`source=mihomo`）的 URL 与标签等元数据由同步管理：请求体包含非 `null` 的 `url` 或 `label` 字段（包括空字符串）时返回 HTTP `409` `{"error": "mihomo 节点元数据由同步管理，不能修改"}`（错误文本按请求语言翻译）；仅允许更新 `enabled`（省略或传 `null` 的 `url`/`label` 不触发限制）。
 
 **请求:**
 
@@ -2739,13 +2757,29 @@ PUT 可只提交其中一部分可写预算，服务端会在数据库事务中�
 
 #### POST /api/admin/proxies/batch-delete
 
-批量删除代理，并解绑仍引用这些 URL 的账号。重载失败时的语义与单条删除相同。
+批量删除手动代理，并解绑仍引用这些 URL 的账号。请求中的重复 ID 去重、不存在的 ID 忽略；`source=mihomo` 的 ID 会被过滤，不删除、不解绑，并计入 `skipped`。
+
+- 混合请求：只删除手动行，返回实际 `deleted`/`unbound` 与被过滤的 mihomo 行数 `skipped`。
+- 请求中不存在可删除的手动行且至少有一个 mihomo 行被过滤（`skipped > 0`）：返回 HTTP `409` `{"error": "mihomo 节点由同步管理，不能删除（已跳过 N 个）"}`，不做任何删除。
+- 没有任何已存在的手动行且没有 mihomo 行被跳过时不做删除（`deleted: 0`）。
+- 重载失败时语义与单条删除相同，返回 HTTP `500` 并附带 `error`、`deleted`、`unbound`、`skipped`。
 
 **请求:**
 
 ```json
 {
   "ids": [1, 2, 3]
+}
+```
+
+**响应:**
+
+```json
+{
+  "message": "已删除 1 个代理",
+  "deleted": 1,
+  "unbound": 1,
+  "skipped": 1
 }
 ```
 
@@ -2806,7 +2840,7 @@ data: {"type":"progress","proxy_id":1,"current":1,"total":3,"success":1,"result"
 
 #### POST /api/admin/proxies/clean-error
 
-固定本次操作开始时 `test_status=error` 的代理集合，删除这些代理，并清空实际引用它们的账号绑定。清理期间新变为 `error` 的代理留到下一次清理。提交后会立即从当前进程的运行时代理池剔除实际删除的 URL；若数据库快照重载失败，接口返回 HTTP `500` 和已完成的 `cleaned` / `unbound` 数量，但不会把已删除代理重新投入调度。
+固定本次操作开始时 `test_status=error` 且 `source='manual'` 的手动代理集合，删除这些代理，并清空实际引用它们的账号绑定。mihomo 节点（`source=mihomo`）即使测试状态为 `error` 也保留且不解绑，由后续节点同步维护。清理期间新变为 `error` 的手动代理留到下一次清理。提交后会立即从当前进程的运行时代理池剔除实际删除的 URL；若数据库快照重载失败，接口返回 HTTP `500` 和已完成的 `cleaned` / `unbound` 数量，但不会把已删除代理重新投入调度。
 
 **响应:**
 
@@ -2817,6 +2851,121 @@ data: {"type":"progress","proxy_id":1,"current":1,"total":3,"success":1,"result"
   "unbound": 3
 }
 ```
+
+#### GET /api/admin/mihomo/status
+
+获取专用 mihomo 节点源的同步状态，不返回 secret。未配置 `CODEX_MIHOMO_API_URL` 时仍返回 HTTP `200`，`configured=false`，其余计数与时间字段为空值/零值，`port_base`/`port_count` 为默认值或配置值。
+
+**响应:**
+
+```json
+{
+  "configured": true,
+  "reachable": true,
+  "version": "v1.19.0",
+  "node_count": 12,
+  "skipped": 0,
+  "ports_used": 12,
+  "port_base": 18101,
+  "port_count": 128,
+  "runtime_reloaded": true,
+  "last_attempt_at": "2026-12-24T08:00:00Z",
+  "last_success_at": "2026-12-24T08:00:00Z",
+  "last_error": ""
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `configured` | bool | 是否配置了 `CODEX_MIHOMO_API_URL` |
+| `reachable` | bool | 最近一次 mihomo API 访问是否成功（重载/落库/零节点保护等本地失败时 API 仍视为可达） |
+| `version` | string | 最近一次成功访问 `/version` 得到的版本；未知时为空串 |
+| `node_count` | int | 最近一次成功同步中已分配端口并进入 runtime 的节点数（包含因数据库 URL 冲突/重复等在 backend 被跳过、未写入代理表的节点） |
+| `skipped` | int | 最近一次成功同步跳过数，为端口池耗尽跳过与 backend 跳过（URL 冲突、重复等）之和 |
+| `ports_used` | int | 最近一次成功同步实际占用的端口数（等于 `node_count`） |
+| `port_base` | int | 端口池起始端口，默认 `18101` |
+| `port_count` | int | 端口池容量，默认 `128` |
+| `runtime_reloaded` | bool | 最近一次成功同步是否实际写入了 runtime 并调用 mihomo 重载 |
+| `last_attempt_at` | string | 最近一次同步开始时间（UTC，RFC3339）；从未尝试为空串 |
+| `last_success_at` | string | 最近一次完全成功（无错误，含提交后刷新成功）的同步完成时间（UTC，RFC3339）；从未成功或最近一次为提交后刷新失败时保持上次值 |
+| `last_error` | string | 最近一次失败的错误文本（secret 已脱敏，最多 300 字符）；成功时清空 |
+
+#### POST /api/admin/mihomo/sync
+
+立即执行一次节点同步（无需请求体）。同步串行执行，请求上下文超时 90 秒；成功时返回同步计数与最新状态。
+
+**成功响应（HTTP 200）:**
+
+```json
+{
+  "message": "已同步 12 个节点",
+  "inserted": 2,
+  "updated": 1,
+  "retired": 1,
+  "skipped": 0,
+  "status": {
+    "configured": true,
+    "reachable": true,
+    "version": "v1.19.0",
+    "node_count": 12,
+    "skipped": 0,
+    "ports_used": 12,
+    "port_base": 18101,
+    "port_count": 128,
+    "runtime_reloaded": true,
+    "last_attempt_at": "2026-12-24T08:00:00Z",
+    "last_success_at": "2026-12-24T08:00:00Z",
+    "last_error": ""
+  }
+}
+```
+
+`message` 默认中文，会按请求语言（`X-Codex-Lang` / `Accept-Language` / `CODEX_LANG`）翻译。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `message` | string | 同步结果提示，包含当前节点数 |
+| `inserted` | int | 新增的 mihomo 代理行数 |
+| `updated` | int | 更新的 mihomo 代理行数（URL、标签、provider、node_type 或接管 node_key 变化） |
+| `retired` | int | 退役删除的 mihomo 代理行数 |
+| `skipped` | int | 跳过数，为端口池耗尽与 backend 跳过（URL 冲突、重复等）之和 |
+| `status` | object | 与 `GET /api/admin/mihomo/status` 相同的状态对象 |
+
+`node_count`/`ports_used` 在 backend 之前按已分配端口的节点统计：因 URL 与手动行冲突等原因在 backend 被跳过的节点仍计入 `node_count`/`ports_used`，并已写入 runtime（分组/listener），但不会新增或修改代理表行；端口池耗尽的节点不计入两者且不进入 runtime。`skipped` 合并这两类跳过数。
+
+**错误响应:**
+
+- 未配置：HTTP `400`，`{"error": "未配置 mihomo"}`（错误文本按请求语言翻译）。
+- 同步失败（API 不可达、返回 0 节点但存在既有 mihomo 数据、配置读取/生成失败、重载失败、提交前 backend 补偿、提交后运行时刷新失败或状态/数据库写入失败）：HTTP `502`，返回最新状态对象：
+
+```json
+{
+  "error": "mihomo 重载路由配置失败: ...",
+  "status": {
+    "configured": true,
+    "reachable": true,
+    "version": "v1.19.0",
+    "node_count": 0,
+    "skipped": 0,
+    "ports_used": 0,
+    "port_base": 18101,
+    "port_count": 128,
+    "runtime_reloaded": false,
+    "last_attempt_at": "2026-12-24T08:00:00Z",
+    "last_success_at": "",
+    "last_error": "mihomo 重载路由配置失败: ..."
+  }
+}
+```
+
+失败时 `error` 是按请求语言翻译后的错误文本，`status.last_error` 是 manager 记录的原始（已脱敏）错误文本，两者内容对应且都不会包含显式配置或从 `config.yaml` 读取到的 secret。同步按「生成并重载 runtime → 更新数据库/运行时代理池（backend）→ 保存端口与节点身份状态」执行，失败语义区分阶段：
+
+- **runtime 重载失败**：回滚 runtime 文件，不保存新的端口状态、不更新数据库。
+- **backend 提交前失败**（数据库事务未提交，如错误 `同步代理数据失败: ...`）：manager 尝试恢复旧 runtime 并重新重载，**不保存新状态**；恢复/补偿失败时记录强制重载标记并在错误中附带 `恢复路由配置失败`，下一轮同步强制重载并重试收敛。
+- **backend 提交后刷新失败**（数据库已提交、runtime 已更新，错误以 `mihomo 代理池运行时刷新失败:` 开头）：不回滚 runtime，继续保存新的端口/身份状态；本次返回 HTTP `502`，`status.last_error` 记录刷新失败，保留上次 `last_success_at`，并更新本次 `node_count`、`ports_used`、`skipped`、`runtime_reloaded`。下一轮同步（默认 15 秒内或手动触发）会重试代理池刷新，成功后清空错误并更新 `last_success_at`；若同时保存状态文件失败，则不更新本次计数，错误中会附带保存状态失败原因，下一轮同步收敛。
+- 重载/补偿失败、零节点保护等失败保留上次成功计数与 `last_success_at`；API 不可达时保留现有代理与状态计数。
+
+零节点保护：mihomo API 可达但返回 0 个节点，且状态文件已有有效端口/节点记录或数据库已有 mihomo 代理行时，本次同步失败（HTTP `502`，`reachable: true`），`status.last_error` 为 `mihomo 返回 0 个节点，已保留现有代理`（外围 `error` 按请求语言翻译）；不重载 runtime、不删除/不解绑现有代理，`node_count`/`ports_used`/`last_success_at` 保持上次成功值。仅在既无状态记录也无 mihomo 代理行时允许 0 节点结果。
 
 ### 运维监控
 

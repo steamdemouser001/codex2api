@@ -107,6 +107,23 @@ Codex2API 采用三层配置架构：
 
 Responses、Chat Completions 和 Messages 非流式请求在补读期间继续占用当前账号并发槽位，拿到终态后按实际用量结算。流式请求仍使用 5 秒补读窗口。请求期限到达或会话被抢占时停止等待。若上游在窗口内未返回用量，网关无法保证取得完整计费数据。
 
+### 专用 mihomo 节点源配置
+
+可选的专用 mihomo 容器对接配置（`CODEX_MIHOMO_*`），用于把订阅节点同步为代理池条目。未设置 `CODEX_MIHOMO_API_URL` 时不启用；完整架构、部署、同步语义与回滚说明见 [MIHOMO_PROXY.md](MIHOMO_PROXY.md)。所有变量在进程启动时读取一次，修改后需重启。
+
+| 变量 | 必填 | 默认值 | 说明 |
+|------|------|--------|------|
+| `CODEX_MIHOMO_API_URL` | 否 | 空（未配置） | mihomo `external-controller` 地址（如 `http://mihomo:19091`）。为空时不启动后台同步；尾部 `/` 会被去掉 |
+| `CODEX_MIHOMO_SECRET` | 否 | 空 | mihomo API 的 Bearer secret。留空时从 `${CODEX_MIHOMO_SHARED_DIR}/config.yaml` 顶层 `secret` 读取；管理接口与日志不会输出该值 |
+| `CODEX_MIHOMO_SHARED_DIR` | 否 | `/app/mihomo` | codex2api 容器内与 mihomo 共享的配置目录 |
+| `CODEX_MIHOMO_REMOTE_CONFIG_DIR` | 否 | `/root/.config/mihomo` | mihomo 容器内的配置目录，重载路径为 `<该目录>/codex2api-runtime.yaml` |
+| `CODEX_MIHOMO_PROXY_HOST` | 否 | 未设置（由 `CODEX_MIHOMO_API_URL` 主机名推导，回退 `mihomo`） | 写入代理行 URL 的主机名；显式设置优先，未设置时取 API URL 的 hostname（IPv6 写入 URL 时自动加方括号），仍为空回退 `mihomo`。最终 URL 为 `http://<host>:<port>` |
+| `CODEX_MIHOMO_PORT_BASE` | 否 | `18101` | HTTP listener 端口池起始端口 |
+| `CODEX_MIHOMO_PORT_COUNT` | 否 | `128` | 端口池大小；超出容量的节点会被跳过 |
+| `CODEX_MIHOMO_SYNC_INTERVAL_SECONDS` | 否 | `15` | 后台周期同步间隔（秒），启动后立即执行一次 |
+
+> `PORT_BASE`、`PORT_COUNT`、`SYNC_INTERVAL_SECONDS` 为空、非整数或小于等于 0 时回退默认值；`SECRET` 属于敏感信息，请勿写入日志、文档或仓库。`CODEX_MIHOMO_PROXY_HOST` 未设置且 API URL 为 `http://mihomo:19091` 时推导为 `mihomo`，`http://[::1]:19091` 推导为 `::1`（URL 输出为 `http://[::1]:<port>`）。
+
 ### Antigravity 调度开关
 
 Antigravity 渠道的首绑 / Fresh 选号默认启用加权避险：候选账号按并发占用、已用配额与近期限流惩罚打分，刚被上游 429 的账号排到队尾，从而把新会话摊到健康账号上。
@@ -423,6 +440,8 @@ Codex/GPT Images 在 `stream=false` 或省略 `stream` 时不发送 HTTP 102、�
 | `ProxyPoolEnabled` | bool | false | 启用代理池。开启后未绑定账号从启用代理中粘性分配；绑定到已禁用/测挂托管代理的账号不会直连；池空且无全局代理时拒绝调度 |
 | `ResinURL` | string | "" | Resin 粘性代理池地址（含 token，形如 `http://127.0.0.1:2260/<token>`）。日志与设置接口只回显打码后的 `scheme://host` |
 | `ResinPlatformName` | string | "" | Resin 侧平台标识。与 `ResinURL` 同时填写才启用，清空任一即禁用 |
+
+代理池中的代理行可来自手动添加（`source=manual`）或专用 mihomo 节点源同步（`source=mihomo`），来源只决定代理条目的产生方式，不改变下方出口链路优先级。专用节点源由 `CODEX_MIHOMO_*` 环境变量启用，详见[专用 mihomo 节点源配置](#专用-mihomo-节点源配置)与 [MIHOMO_PROXY.md](MIHOMO_PROXY.md)。
 
 #### 出口链路优先级
 

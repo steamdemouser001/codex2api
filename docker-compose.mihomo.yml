@@ -1,0 +1,45 @@
+# ============================================================
+# 可选 overlay：为 codex2api 增加专用 mihomo 容器（代理池节点源）
+#
+# 用法（与 SQLite compose 叠加）：
+#   docker compose -f docker-compose.sqlite.yml -f docker-compose.mihomo.yml up -d
+#
+# 使用前先把 mihomo 订阅/本地配置放入 ./mihomo/config.yaml，并确保其中包含：
+#   - subscription 的 proxy-providers 或 proxies
+#   - external-controller: 0.0.0.0:19091
+#   - secret: <随机密钥>（也可通过 CODEX_MIHOMO_SECRET 显式提供）
+# 详见 docs/MIHOMO_PROXY.md。请勿把真实订阅 URL、secret 或密码提交到仓库。
+# ============================================================
+
+services:
+  codex2api:
+    environment:
+      # 同一 compose 网络内通过服务名 mihomo 访问 external-controller。
+      CODEX_MIHOMO_API_URL: http://mihomo:19091
+      # codex2api 与 mihomo 共享的配置目录（内核 / 容器内路径不同，宿主机同一目录）。
+      CODEX_MIHOMO_SHARED_DIR: /app/mihomo
+      # 写入代理池的节点 URL 主机名：http://mihomo:<port>。
+      # 未设置时可从 CODEX_MIHOMO_API_URL 的主机名推导；overlay 显式固定为 mihomo。
+      CODEX_MIHOMO_PROXY_HOST: mihomo
+      # 可选：未设置时从共享 config.yaml 顶层 secret 读取；设置后优先使用此值。
+      # CODEX_MIHOMO_SECRET: ""
+      # 可选：以下均已有默认值，通常无需设置。
+      # CODEX_MIHOMO_REMOTE_CONFIG_DIR: /root/.config/mihomo
+      # CODEX_MIHOMO_PORT_BASE: 18101
+      # CODEX_MIHOMO_PORT_COUNT: 128
+      # CODEX_MIHOMO_SYNC_INTERVAL_SECONDS: 15
+    volumes:
+      - ./mihomo:/app/mihomo
+    depends_on:
+      - mihomo
+
+  mihomo:
+    image: metacubex/mihomo:latest
+    container_name: codex-mihomo
+    restart: unless-stopped
+    # 配置目录固定为 /root/.config/mihomo，与 codex2api 的 CODEX_MIHOMO_SHARED_DIR
+    # 共用宿主机 ./mihomo；runtime 配置中的 listener 端口（默认 18101 起）仅容器网络内可达，
+    # 不发布到宿主机。external-controller 监听地址在共享 config.yaml 中维护。
+    command: ["-d", "/root/.config/mihomo"]
+    volumes:
+      - ./mihomo:/root/.config/mihomo

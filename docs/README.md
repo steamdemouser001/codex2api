@@ -61,6 +61,7 @@ Codex、Claude、Grok 与 OpenCode 的接口及配置已整合在 [API 文档](A
 | 文档 | 说明 |
 | --- | --- |
 | [代理池与出口链路](proxy_pool.md) | 托管代理池、账号粘性分配、导入导出迁移代理绑定与故障隔离 |
+| [专用 mihomo 节点源](MIHOMO_PROXY.md) | 可选 `docker-compose.mihomo.yml` overlay、共享配置目录、`CODEX_MIHOMO_*` 环境变量、同步语义与回滚 |
 | [代理风险评分](proxy-risk-scoring.md) | 代理健康度与风险评分模型说明 |
 | [Prompt 过滤加固](prompt-filter-hardening.md) | 提示词安全审核规则、处理模式与审计日志机制 |
 | [NewAPI 审计与身份集成](newapi-audit-integration.md) | NewAPI 身份握手与执行适配器说明 |

@@ -22,6 +22,7 @@
 |------|--------------|----------|--------|------|----------|
 | **标准 Docker 镜像** | `docker-compose.yml` | 生产环境推荐 | PostgreSQL 18 | Redis 7 | `0.0.0.0` |
 | **SQLite 轻量单容器** | `docker-compose.sqlite.yml` | 单机 / 测试环境 | SQLite | 内存 | `127.0.0.1` |
+| **SQLite + 专用 mihomo** | `docker-compose.sqlite.yml` + `docker-compose.mihomo.yml` | SQLite 单机并启用专用代理池节点源 | SQLite | 内存 | `127.0.0.1` |
 | **本地源码构建** | `docker-compose.local.yml` / `docker-compose.sqlite.local.yml` | 本地代码验证 | PostgreSQL / SQLite | Redis / 内存 | `0.0.0.0` / `127.0.0.1` |
 | **本地源码运行** | — | 前后端开发调试 | 可选 | 可选 | `0.0.0.0` |
 
@@ -152,6 +153,15 @@ cp .env.sqlite.example .env
 docker compose -f docker-compose.sqlite.yml pull
 docker compose -f docker-compose.sqlite.yml up -d
 ```
+
+**可选：叠加专用 mihomo 节点源。** 需要在代理池中使用专用 mihomo 容器同步订阅节点时，先准备 `./mihomo/config.yaml`（包含订阅 `proxy-providers`/`proxies`、`external-controller: 0.0.0.0:19091` 与 `secret`），再用 overlay 启动：
+
+```bash
+docker compose -f docker-compose.sqlite.yml -f docker-compose.mihomo.yml pull
+docker compose -f docker-compose.sqlite.yml -f docker-compose.mihomo.yml up -d
+```
+
+`docker-compose.mihomo.yml` 会为 `codex2api` 追加 `CODEX_MIHOMO_*` 环境变量与 `./mihomo:/app/mihomo` 挂载，并新增 `codex-mihomo` 服务（配置目录 `/root/.config/mihomo`，不向宿主机发布控制或节点端口）。就绪后在管理后台「代理池」页查看节点源状态并同步。完整步骤、环境变量与故障排查见 [MIHOMO_PROXY.md](MIHOMO_PROXY.md)。
 
 ### 本地源码构建模式
 
@@ -541,7 +551,7 @@ docker compose up -d
 # 备份 SQLite 数据库
 cp /path/to/codex2api.db /path/to/codex2api.db.backup_$(date +%Y%m%d_%H%M%S)
 
-# 升级
+# 升级（启用专用 mihomo overlay 时同时追加 -f docker-compose.mihomo.yml）
 docker compose -f docker-compose.sqlite.yml pull
 docker compose -f docker-compose.sqlite.yml up -d
 ```

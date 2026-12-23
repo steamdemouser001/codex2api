@@ -156,6 +156,8 @@ docker compose -f docker-compose.sqlite.yml up -d
 docker compose -f docker-compose.sqlite.yml logs -f codex2api
 ```
 
+Optional: to use a dedicated mihomo container as the proxy pool node source, layer `docker-compose.mihomo.yml` on the SQLite setup (`docker compose -f docker-compose.sqlite.yml -f docker-compose.mihomo.yml up -d`); see [docs/MIHOMO_PROXY.md](docs/MIHOMO_PROXY.md).
+
 ### First-Run Access
 
 - **Admin Console**: `http://localhost:8080/admin/`

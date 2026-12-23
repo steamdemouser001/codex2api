@@ -37,6 +37,24 @@
    - 自动隔离故障代理
    - 隔离期满后自动恢复
 
+## 专用 mihomo 节点源
+
+代理池条目有两个来源（`proxies.source`）：
+
+- `manual`：手动新增或历史迁移的手动代理行；
+- `mihomo`：由可选 overlay `docker-compose.mihomo.yml` 配对的专用 mihomo 容器后台同步而来。
+
+设置 `CODEX_MIHOMO_API_URL` 后，codex2api 每 15 秒（可配置）读取 mihomo 的 provider/内联节点，为每个节点分配稳定端口并生成 `http://mihomo:<port>` 代理行（默认主机名可由 `CODEX_MIHOMO_API_URL` 推导，overlay 显式设为 `mihomo`），同时维护 runtime HTTP listener。同步到代理表的节点行与手动代理一样参与绑定账号、测速、风险评分、自动均衡与故障隔离；手动历史行保持不变，不会被同步修改或删除。页面已移除手动新增入口；页面中的 mihomo 行不可删除、不可修改 URL 或标签（仍可启用/禁用、绑定、测速、风险评分）。
+
+服务端同样保护 mihomo 来源：
+
+- `DELETE /api/admin/proxies/:id` 对 mihomo 行返回 HTTP `409`；`PATCH` 对 mihomo 行修改 URL 或标签返回 `409`（`mihomo 节点元数据由同步管理，不能修改`），仅允许修改 `enabled`。
+- `POST /api/admin/proxies/batch-delete` 过滤 mihomo 行，仅删除手动行并在响应中返回 `skipped`；请求中不存在可删除的手动行且至少有一个 mihomo 行被过滤时返回 `409`。
+- `POST /api/admin/proxies/clean-error` 仅清理 `source='manual'` 的手动错误代理；mihomo 错误行及其账号绑定保留。
+- `POST /api/admin/proxies` 仍保留，可继续通过 API 新增手动代理。
+
+节点从订阅消失时，对应 mihomo 行会被退役删除并清理其风险评分快照，仍绑定该 URL 的账号会解绑，随后按现有代理池/全局代理规则调度。默认端口池为 `18101–18228`（128 个），超出容量的节点会被跳过。节点 key 变化（如 provider 重命名）时按唯一节点名继承旧端口；URL 变化/置换、接管身份变化或节点退役会重置测试状态、清理风险快照并迁移/解绑账号绑定；mihomo API 可达但返回 0 个节点且已有 mihomo 数据时会保留现有代理并报错，不会清空或解绑。提交前 backend 失败会补偿回滚 runtime 且不保存新状态；提交后运行时刷新失败不回滚 runtime、保留上次成功时间并在下一轮同步（默认 15 秒内）重试刷新收敛。mihomo 只是代理来源，**不改变下面的出口解析优先级**。架构、环境变量、部署与故障排查详见 [MIHOMO_PROXY.md](MIHOMO_PROXY.md)。
+
 ## 核心数据结构
 
 ### ProxyPool
@@ -246,10 +264,12 @@ PROXY_POOL_HEALTH_CHECK_URL=http://www.google.com/generate_204
 约束（issue #517）：
 
 - 账号 `proxy_url` 指向代理池中的托管代理时，这是钉死出口：禁用/测挂后该账号不会改走其它代理，也不会直连；重新启用后自动恢复。
-- 删除托管代理会解绑仍引用它的账号。
+- 删除手动托管代理会解绑仍引用它的账号；mihomo 行由同步管理，管理 API 与页面均不能直接删除，节点退役删除时同样解绑其账号。
 - 未绑定账号从当前启用且测试未失败的代理中粘性选择；一条不可用就换池内其它条目。
 - **开启代理池后不会直连。** 池空且没有全局 `ProxyURL` 时，该账号不可调度，请求返回无可用账号，刷新拒绝直连。
 - 从未加入代理池的自定义 `proxy_url` 仍按原样使用。
+
+代理行来自手动还是专用 mihomo 节点源不影响上述顺序；mihomo 节点退役或禁用后，绑定行为与手动代理的退役/禁用一致。
 
 全局 `ProxyURL` 或代理池配置更新后会立即影响后续请求，不需要重启服务。
 

@@ -173,6 +173,8 @@ docker compose -f docker-compose.sqlite.yml up -d
 docker compose -f docker-compose.sqlite.yml logs -f codex2api
 ```
 
+可选：需要专用 mihomo 容器作为代理池节点源时，可在 SQLite 模式上叠加 `docker-compose.mihomo.yml`（`docker compose -f docker-compose.sqlite.yml -f docker-compose.mihomo.yml up -d`），详见 [docs/MIHOMO_PROXY.md](docs/MIHOMO_PROXY.md)。
+
 ### 启动后访问
 
 - **管理后台**：`http://localhost:8080/admin/`
