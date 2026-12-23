@@ -42,7 +42,7 @@ func newIntelligenceHoldFixture(t *testing.T) *intelligenceHoldFixture {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\n", intelligenceSuccess)
+		fmt.Fprintf(w, "data: %s\n\n", intelligenceFingerprintSuccess)
 	}))
 	t.Cleanup(upstream.Close)
 	ctx := context.Background()
@@ -64,6 +64,7 @@ func newIntelligenceHoldFixture(t *testing.T) *intelligenceHoldFixture {
 		t.Fatal(err)
 	}
 	f.h = &Handler{store: f.store, db: f.db}
+	f.h.intelligenceDetector = fakeDetectorProvider(newFakeFingerprintDetector(0.95))
 	return f
 }
 
@@ -95,7 +96,7 @@ func TestIntelligenceRunnerRepeatedEnableDoesNotProbe(t *testing.T) {
 		}
 		f.h.WaitIntelligenceChecks()
 	}
-	if runs := f.runs(); len(runs) != 1 || runs[0].Status != "normal" || f.requests.Load() != 1 {
+	if runs := f.runs(); len(runs) != 1 || runs[0].Status != "normal" || f.requests.Load() != 3 {
 		t.Fatalf("expected one probe, got %d runs and %d requests", len(runs), f.requests.Load())
 	}
 }
@@ -138,7 +139,7 @@ func TestIntelligenceRunnerWaitsForRateLimitedAccount(t *testing.T) {
 	f.store.ClearCooldown(f.account)
 	f.tick()
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].Status != "normal" || runs[0].Source != "automatic" || f.requests.Load() != 1 {
+	if len(runs) != 1 || runs[0].Status != "normal" || runs[0].Source != "automatic" || f.requests.Load() != 3 {
 		t.Fatalf("check did not resume after recovery: runs=%+v requests=%d", runs, f.requests.Load())
 	}
 	if state := f.state(); state.ProbePhase == ic.PhaseQuotaWait {
@@ -176,7 +177,7 @@ func TestIntelligenceRunnerTreatsQuotaRejectionAsNeutral(t *testing.T) {
 	f.status.Store(http.StatusTooManyRequests)
 	f.tick()
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].Status != "interrupted" || f.requests.Load() != 1 {
+	if len(runs) != 1 || runs[0].Status != "interrupted" || f.requests.Load() != 3 {
 		t.Fatalf("quota rejection misclassified: runs=%+v requests=%d", runs, f.requests.Load())
 	}
 	if !strings.Contains(runs[0].Error, "不计入结果") || !strings.Contains(runs[0].Error, "429") {
@@ -188,7 +189,7 @@ func TestIntelligenceRunnerTreatsQuotaRejectionAsNeutral(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		f.tick()
 	}
-	if runs = f.runs(); len(runs) != 1 || f.requests.Load() != 1 {
+	if runs = f.runs(); len(runs) != 1 || f.requests.Load() != 3 {
 		t.Fatalf("rejected probe was repeated: runs=%d requests=%d", len(runs), f.requests.Load())
 	}
 }
@@ -199,7 +200,7 @@ func TestIntelligenceRunnerKeepsOtherUpstreamErrors(t *testing.T) {
 	f.status.Store(http.StatusInternalServerError)
 	f.tick()
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].Status != "error" || f.requests.Load() != 1 {
+	if len(runs) != 1 || runs[0].Status != "error" || f.requests.Load() != 6 {
 		t.Fatalf("upstream error misclassified: runs=%+v requests=%d", runs, f.requests.Load())
 	}
 }
@@ -217,7 +218,7 @@ func TestIntelligenceRunnerSendsManualCheckToRateLimitedAccount(t *testing.T) {
 	}
 	f.h.WaitIntelligenceChecks()
 	runs := f.runs()
-	if len(runs) != 1 || runs[0].Source != "manual" || runs[0].Status != "normal" || f.requests.Load() != 1 {
+	if len(runs) != 1 || runs[0].Source != "manual" || runs[0].Status != "normal" || f.requests.Load() != 3 {
 		t.Fatalf("manual check was held back: runs=%+v requests=%d", runs, f.requests.Load())
 	}
 }

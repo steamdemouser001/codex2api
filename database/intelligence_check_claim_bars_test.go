@@ -23,6 +23,7 @@ func TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots(t *testing.T) {
 	s.GPTModel = "gpt-6-sol"
 	s.ReasoningEffort = "low"
 	s.TimeoutSeconds = 300
+	s.ConfidenceThreshold = 0.66
 	s.Questions[0].Prompt = "updated prompt"
 	s.Questions[0].ExpectedAnswer = "42"
 	s, e = db.SaveIntelligenceCheckSettings(ctx, s)
@@ -36,13 +37,14 @@ func TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots(t *testing.T) {
 	if e != nil || r == nil {
 		t.Fatal(r, e)
 	}
-	if r.ID != ids[0] || r.ConfigRevision != s.Revision || r.Model != s.GPTModel || r.Question.Prompt != "updated prompt" || r.ReasoningEffort != "low" || r.ManualRevision != 1 || r.Settings.TimeoutSeconds != 300 {
+	if r.ID != ids[0] || r.ConfigRevision != s.Revision || r.Model != s.GPTModel || r.Settings.ConfidenceThreshold != 0.66 || r.ReasoningEffort != "low" || r.ManualRevision != 1 || r.Settings.TimeoutSeconds != 300 {
 		t.Fatalf("queued snapshot was not refreshed: %+v", r)
 	}
 	if e = db.RequeueIntelligenceCheck(ctx, r.ID, "first", now.Add(2*time.Second)); e != nil {
 		t.Fatal(e)
 	}
 	s.GPTModel = "gpt-6.1-sol"
+	s.ConfidenceThreshold = 0.88
 	s.Questions[0].ExpectedAnswer = "84"
 	s, e = db.SaveIntelligenceCheckSettings(ctx, s)
 	if e != nil {
@@ -55,10 +57,10 @@ func TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots(t *testing.T) {
 	if e != nil || second == nil {
 		t.Fatal(second, e)
 	}
-	if second.ID != r.ID || !second.CreatedAt.Equal(r.CreatedAt) || second.ConfigRevision != s.Revision || second.ManualRevision != 2 || second.Model != s.GPTModel || second.Question.ExpectedAnswer != "84" {
+	if second.ID != r.ID || !second.CreatedAt.Equal(r.CreatedAt) || second.ConfigRevision != s.Revision || second.ManualRevision != 2 || second.Model != s.GPTModel || second.Settings.ConfidenceThreshold != 0.88 {
 		t.Fatalf("busy requeue retained stale snapshot: %+v", second)
 	}
-	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "first", ic.Observation{Complete: true, Output: "84"}, now.Add(11*time.Second)); e != nil || ok {
+	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "first", fingerprintedObservation("84"), now.Add(11*time.Second)); e != nil || ok {
 		t.Fatal("previous claimant finalized", ok, e)
 	}
 	// A new save after dispatch must not rewrite an actually running request.
@@ -70,7 +72,7 @@ func TestIntelligenceCheckClaimRefreshesQueuedAndBusySnapshots(t *testing.T) {
 	if e != nil || stored.Model != "gpt-6.1-sol" || stored.ConfigRevision != second.ConfigRevision {
 		t.Fatal(stored.Model, e)
 	}
-	if ok, e := db.FinishIntelligenceCheck(ctx, second.ID, "second", ic.Observation{Complete: true, Output: "84"}, now.Add(12*time.Second)); e != nil || !ok {
+	if ok, e := db.FinishIntelligenceCheck(ctx, second.ID, "second", fingerprintedObservation("84"), now.Add(12*time.Second)); e != nil || !ok {
 		t.Fatal(ok, e)
 	}
 	stored, e = db.GetIntelligenceCheckRun(ctx, second.ID)
@@ -176,7 +178,7 @@ func TestIntelligenceCheckBarsTrackActiveRun(t *testing.T) {
 		t.Fatal(run, err)
 	}
 	check("running", ids[0], 0)
-	ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "bars-test", ic.Observation{Complete: true, Output: "21"}, now.Add(2*time.Second))
+	ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "bars-test", fingerprintedObservation("21"), now.Add(2*time.Second))
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -247,7 +249,7 @@ func TestIntelligenceCheckBarsAllowManualAfterDisablingAutomatic(t *testing.T) {
 				t.Fatal(run, err)
 			}
 			check("running")
-			if ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "bars-test", ic.Observation{Complete: true, Output: "21"}, now.Add(time.Second)); err != nil || !ok {
+			if ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "bars-test", fingerprintedObservation("21"), now.Add(time.Second)); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			setEnabled(true)

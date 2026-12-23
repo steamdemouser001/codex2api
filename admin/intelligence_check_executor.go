@@ -45,6 +45,8 @@ func intelligenceAccountChannel(account *auth.Account) string {
 		return "claude"
 	case account.IsKiro():
 		return "kiro"
+	case account.IsOpenCode():
+		return "opencode"
 	default:
 		return "codex"
 	}

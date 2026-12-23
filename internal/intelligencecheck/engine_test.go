@@ -54,12 +54,18 @@ func TestValidation(t *testing.T) {
 	if err := ValidateSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	for _, mutate := range []func(*Settings){func(s *Settings) { s.Action = "pause,switch_group" }, func(s *Settings) { s.Questions[0].MatchMode = "regex"; s.Questions[0].ExpectedAnswer = "(?=21)" }, func(s *Settings) { s.Concurrency = 0 }, func(s *Settings) { s.Enabled = true; s.Questions[0].Enabled = false }, func(s *Settings) { s.Action = "switch_group" }} {
+	for _, mutate := range []func(*Settings){func(s *Settings) { s.Action = "pause,switch_group" }, func(s *Settings) { s.Questions[0].MatchMode = "regex"; s.Questions[0].ExpectedAnswer = "(?=21)" }, func(s *Settings) { s.Concurrency = 0 }, func(s *Settings) { s.ConfidenceThreshold = 1.2 }, func(s *Settings) { s.Action = "switch_group" }} {
 		s = DefaultSettings()
 		mutate(&s)
 		if ValidateSettings(s) == nil {
 			t.Fatal("accepted invalid settings")
 		}
+	}
+	s = DefaultSettings()
+	s.Enabled = true
+	s.Questions = nil
+	if err := ValidateSettings(s); err != nil {
+		t.Fatalf("legacy questions must not gate automatic checks: %v", err)
 	}
 }
 func TestTransitionOwnership(t *testing.T) {

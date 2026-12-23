@@ -103,7 +103,9 @@ type IntelligenceCheckBar struct {
 type IntelligenceCheckRunSummary struct {
 	ID           int64      `json:"id"`
 	Status       string     `json:"status"`
-	QuestionName string     `json:"question_name"`
+	QuestionName string     `json:"question_name,omitempty"`
+	Prediction   string     `json:"prediction,omitempty"`
+	Probability  *float64   `json:"probability,omitempty"`
 	DurationMS   int64      `json:"duration_ms"`
 	CompletedAt  *time.Time `json:"completed_at"`
 }
@@ -669,7 +671,17 @@ func (db *DB) ensureIntelligenceCheckSummariesTx(ctx context.Context, tx *sql.Tx
 	if err != nil {
 		return err
 	}
-	for _, col := range []struct{ name, def string }{{"question_name", "TEXT NOT NULL DEFAULT ''"}, {"duration_ms", "BIGINT NOT NULL DEFAULT 0"}, {"summary_version", "INTEGER NOT NULL DEFAULT 0"}} {
+	probabilityType := "DOUBLE PRECISION"
+	if db.isSQLite() {
+		// SQLite uses REAL for both integer and floating point values.
+		probabilityType = "REAL"
+	}
+	summaryColumns := []struct{ name, def string }{
+		{"question_name", "TEXT NOT NULL DEFAULT ''"}, {"duration_ms", "BIGINT NOT NULL DEFAULT 0"},
+		{"summary_version", "INTEGER NOT NULL DEFAULT 0"}, {"prediction", "TEXT NOT NULL DEFAULT ''"},
+		{"probability", probabilityType},
+	}
+	for _, col := range summaryColumns {
 		if !columns[col.name] {
 			if _, err = tx.ExecContext(ctx, `ALTER TABLE intelligence_check_runs ADD COLUMN `+col.name+` `+col.def); err != nil {
 				return err

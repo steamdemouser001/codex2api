@@ -220,7 +220,7 @@ func TestIntelligenceAdminAPIAndRunner(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\n", intelligenceSuccess)
+		fmt.Fprintf(w, "data: %s\n\n", intelligenceFingerprintSuccess)
 	}))
 	defer upstream.Close()
 	ctx := context.Background()
@@ -232,6 +232,7 @@ func TestIntelligenceAdminAPIAndRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{store: store, db: db, adminSecretEnv: "local-admin-key"}
+	h.intelligenceDetector = fakeDetectorProvider(newFakeFingerprintDetector(0.95))
 	router := gin.New()
 	group := router.Group("/api/admin")
 	group.Use(h.adminAuthMiddleware())
@@ -282,11 +283,14 @@ func TestIntelligenceAdminAPIAndRunner(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	run, _ := db.GetIntelligenceCheckRun(ctx, created.Runs[0].ID)
-	if run.Status != "normal" || requests.Load() != 1 {
+	if run.Status != "normal" || requests.Load() != 3 || run.Prediction != "gpt-6-astra" || run.Probability == nil || *run.Probability != 0.95 {
 		t.Fatalf("run=%+v requests=%d", run, requests.Load())
 	}
+	if len(run.Challenges) != 3 || len(run.Samples) != 3 || run.Analysis == nil || run.Decision != "scored" {
+		t.Fatalf("missing fingerprint detail: %+v", run.Observation)
+	}
 	w := request("GET", fmt.Sprintf("bars?account_ids=%d", id), "", "local-admin-key")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"normal"`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"normal"`) || !strings.Contains(w.Body.String(), `"gpt-6-astra"`) {
 		t.Fatalf("bars=%d %s", w.Code, w.Body.String())
 	}
 }
@@ -303,6 +307,7 @@ func TestIntelligenceRuntimeConfigurationFailureIsInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{db: db, store: store}
+	h.intelligenceDetector = fakeDetectorProvider(newFakeFingerprintDetector(0.95))
 	ids, err := db.EnqueueIntelligenceChecks(ctx, []int64{id}, time.Now())
 	if err != nil {
 		t.Fatal(err)

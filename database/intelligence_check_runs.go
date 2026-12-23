@@ -40,47 +40,13 @@ func (db *DB) GetIntelligenceCheckRun(ctx context.Context, id int64) (Intelligen
 	return scanIntelligenceRun(db.conn.QueryRowContext(ctx, `SELECT `+intelligenceRunColumns+` FROM intelligence_check_runs WHERE id=$1`, id))
 }
 
-var errIntelligenceNoEnabledQuestion = errors.New("no enabled question")
-
-// intelligenceCheckSnapshot freezes the source-specific model, question and policy for a run.
+// intelligenceCheckSnapshot freezes the source-specific model and policy for a run.
+// Legacy question/judge fields are retained for older clients but no longer selected.
 func intelligenceCheckSnapshot(s ic.Settings, a IntelligenceCheckAccount, source string, created time.Time) (IntelligenceCheckRun, error) {
-	// Remember the last stable question ID, rather than indexing the enabled
-	// subset: disabling an earlier question must not shift the next question.
-	start := 0
-	foundLast := false
-	for i, q := range s.Questions {
-		if q.ID == a.LastQuestionID {
-			start = (i + 1) % len(s.Questions)
-			foundLast = true
-			break
-		}
-	}
-	if !foundLast {
-		for i, q := range s.Questions {
-			if q.ID == a.NextQuestionID {
-				start = i
-				break
-			}
-		}
-	}
-
-	var question ic.Question
-	found := false
-	for i := 0; i < len(s.Questions); i++ {
-		candidate := s.Questions[(start+i)%len(s.Questions)]
-		if candidate.Enabled {
-			question = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		return IntelligenceCheckRun{}, errIntelligenceNoEnabledQuestion
-	}
 	model, effort := s.ModelForChannel(a.Channel)
 	snapshot := s
 	snapshot.Questions = nil
-	r := IntelligenceCheckRun{CredentialGeneration: a.CredentialGeneration, AccountID: a.AccountID, AccountName: a.AccountName, Channel: a.Channel, Source: source, Status: "queued", ConfigRevision: s.Revision, ManualRevision: a.ManualRevision, Model: model, ReasoningEffort: effort, JudgeMode: s.JudgeMode, Question: question, Settings: snapshot, CreatedAt: created.UTC()}
+	r := IntelligenceCheckRun{CredentialGeneration: a.CredentialGeneration, AccountID: a.AccountID, AccountName: a.AccountName, Channel: a.Channel, Source: source, Status: "queued", ConfigRevision: s.Revision, ManualRevision: a.ManualRevision, Model: model, ReasoningEffort: effort, JudgeMode: s.JudgeMode, Settings: snapshot, CreatedAt: created.UTC()}
 	return r, nil
 }
 
@@ -161,7 +127,7 @@ func (db *DB) intelligenceDueAccounts(ctx context.Context, q intelligenceQueryer
 		channel, e := intelligenceTargetGroupChannel(ctx, q, s)
 		owned := "COALESCE(" + db.intelligenceStateActionExpr("s") + ",'')<>''"
 		if e != nil {
-			if !errors.Is(e, ErrIntelligenceCheckTargetGroup) && !errors.Is(e, errIntelligenceNoEnabledQuestion) {
+			if !errors.Is(e, ErrIntelligenceCheckTargetGroup) {
 				return nil, e
 			}
 			filter = " AND (" + owned + ")"
@@ -328,7 +294,7 @@ func (db *DB) ClaimIntelligenceCheck(ctx context.Context, owner string, now time
 				snapshotErr = validateIntelligenceAccountSettings(ctx, tx, s, a.Channel, a.OwnedAction)
 			}
 			if e = snapshotErr; e != nil {
-				if !errors.Is(e, ErrIntelligenceCheckTargetGroup) && !errors.Is(e, errIntelligenceNoEnabledQuestion) {
+				if !errors.Is(e, ErrIntelligenceCheckTargetGroup) {
 					return e
 				}
 				r.Observation = ic.Observation{Interrupted: true, Error: "configuration error: " + e.Error()}
@@ -344,7 +310,7 @@ func (db *DB) ClaimIntelligenceCheck(ctx context.Context, owner string, now time
 			if r.Source == "automatic" && (!s.Enabled || !a.Enabled || !a.ManualEnabled || !s.ChannelEnabled(a.Channel)) {
 				continue
 			}
-			if minimum := time.Duration(r.Settings.TimeoutSeconds+30) * time.Second; lease < minimum {
+			if minimum := time.Duration(ic.RunLeaseSeconds(r.Settings)) * time.Second; lease < minimum {
 				lease = minimum
 			}
 			started := now.UTC()
@@ -393,7 +359,11 @@ func (db *DB) intelligenceTerminalTx(ctx context.Context, tx *sql.Tx, r *Intelli
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE intelligence_check_runs SET status=$1,run_json=$2,completed_ms=$3,lease_owner='',lease_until_ms=0,question_name=$5,duration_ms=$6,summary_version=1 WHERE id=$4`, status, string(raw), now.UnixMilli(), r.ID, r.Question.Name, r.DurationMS)
+	probability := sql.NullFloat64{}
+	if r.Probability != nil {
+		probability = sql.NullFloat64{Float64: *r.Probability, Valid: true}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE intelligence_check_runs SET status=$1,run_json=$2,completed_ms=$3,lease_owner='',lease_until_ms=0,question_name=$5,duration_ms=$6,summary_version=2,prediction=$7,probability=$8 WHERE id=$4`, status, string(raw), now.UnixMilli(), r.ID, r.Question.Name, r.DurationMS, r.Prediction, probability)
 	return err
 }
 func (db *DB) intelligenceRetainTx(ctx context.Context, tx *sql.Tx, accountID int64, retention int) error {
@@ -446,7 +416,7 @@ func (db *DB) FinishIntelligenceCheck(ctx context.Context, id int64, owner strin
 			return nil
 		}
 		r.Observation = o
-		grade := ic.Grade(r.Question, r.JudgeMode, o)
+		grade := ic.Evaluate(o, s.ConfidenceThreshold)
 		r.AnswerPassed = grade.AnswerPassed
 		r.LatencyPassed = grade.LatencyPassed
 		r.Error = grade.Error
@@ -456,15 +426,6 @@ func (db *DB) FinishIntelligenceCheck(ctx context.Context, id int64, owner strin
 		}
 		if current {
 			next, action := ic.Transition(s, a.State, grade.Status)
-			if grade.Status != "interrupted" {
-				next.LastQuestionID = r.Question.ID
-				for i, q := range s.Questions {
-					if q.ID == r.Question.ID {
-						next.NextQuestionID = s.Questions[(i+1)%len(s.Questions)].ID
-						break
-					}
-				}
-			}
 			if err = db.intelligenceApplyActionTx(ctx, tx, &a, &next, &r, action, s); err != nil {
 				return err
 			}
@@ -752,7 +713,7 @@ func (db *DB) IntelligenceCheckBars(ctx context.Context, ids []int64) (map[int64
 	// summaries. Neither the database nor Go needs to parse run_json here.
 	branches := make([]string, len(ids))
 	for i, placeholder := range dbPlaceholders(db.isSQLite(), 1, len(ids)) {
-		branches[i] = `SELECT * FROM (SELECT id,account_id,status,question_name,duration_ms,completed_ms FROM intelligence_check_runs WHERE account_id=` + placeholder + ` AND status NOT IN ('queued','running') ORDER BY id DESC LIMIT 20) recent`
+		branches[i] = `SELECT * FROM (SELECT id,account_id,status,question_name,duration_ms,completed_ms,prediction,probability FROM intelligence_check_runs WHERE account_id=` + placeholder + ` AND status NOT IN ('queued','running') ORDER BY id DESC LIMIT 20) recent`
 	}
 	rows, err = db.conn.QueryContext(ctx, `SELECT * FROM (`+strings.Join(branches, " UNION ALL ")+`) summaries ORDER BY account_id,id`, args...)
 	if err != nil {
@@ -761,9 +722,14 @@ func (db *DB) IntelligenceCheckBars(ctx context.Context, ids []int64) (map[int64
 	defer rows.Close()
 	for rows.Next() {
 		var accountID, completedMS int64
+		var probability sql.NullFloat64
 		var r IntelligenceCheckRunSummary
-		if err = rows.Scan(&r.ID, &accountID, &r.Status, &r.QuestionName, &r.DurationMS, &completedMS); err != nil {
+		if err = rows.Scan(&r.ID, &accountID, &r.Status, &r.QuestionName, &r.DurationMS, &completedMS, &r.Prediction, &probability); err != nil {
 			return nil, err
+		}
+		if probability.Valid {
+			value := probability.Float64
+			r.Probability = &value
 		}
 		if completedMS > 0 {
 			at := time.UnixMilli(completedMS).UTC()

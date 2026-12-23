@@ -159,14 +159,6 @@ func (h *Handler) CreateIntelligenceRuns(c *gin.Context) {
 		intelligenceAPIError(c, err)
 		return
 	}
-	enabledQuestion := false
-	for _, q := range settings.Questions {
-		enabledQuestion = enabledQuestion || q.Enabled
-	}
-	if !enabledQuestion {
-		writeError(c, 400, "请先保存至少一道启用题目")
-		return
-	}
 	for _, id := range ids {
 		account := h.store.FindByID(id)
 		if account == nil {

@@ -38,6 +38,7 @@ import (
 	"github.com/codex2api/cache"
 	"github.com/codex2api/database"
 	"github.com/codex2api/internal/imagestore"
+	ic "github.com/codex2api/internal/intelligencecheck"
 	"github.com/codex2api/internal/openaiidentity"
 	"github.com/codex2api/internal/version"
 	"github.com/codex2api/proxy"
@@ -54,6 +55,7 @@ type Handler struct {
 	reauthExchange            scopedCodeExchange
 	accountImportFolders      accountImportFolderStore
 	intelligenceDeviceConfig  *proxy.DeviceProfileConfig
+	intelligenceDetector      func(context.Context) (ic.Detector, error)
 	intelligenceOnce          sync.Once
 	intelligenceWG            sync.WaitGroup
 	imageQueue                *imageJobQueue

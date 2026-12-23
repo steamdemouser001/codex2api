@@ -120,7 +120,7 @@ func TestIntelligenceCheckQuotaHoldPostponesAutomaticChecks(t *testing.T) {
 	if err != nil || run == nil || run.AccountID != limited || run.Source != "automatic" {
 		t.Fatalf("expected the recovered account, got %+v %v", run, err)
 	}
-	if ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "worker", ic.Observation{Complete: true, Output: "21", DurationMS: 1}, recovered); err != nil || !ok {
+	if ok, err := db.FinishIntelligenceCheck(ctx, run.ID, "worker", fingerprintedObservation("21"), recovered); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if state = intelligenceHoldState(t, db, limited); state.Status != "normal" || state.ProbePhase == ic.PhaseQuotaWait || state.RecoverStreak != 1 {

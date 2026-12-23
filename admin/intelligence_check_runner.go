@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/codex2api/auth"
 	"github.com/codex2api/database"
 	ic "github.com/codex2api/internal/intelligencecheck"
+	"github.com/codex2api/internal/lmfpd"
 	"github.com/codex2api/proxy"
 )
 
@@ -38,6 +40,15 @@ func (h *Handler) StartIntelligenceChecks(ctx context.Context, deviceConfig ...*
 					return
 				case <-ticker.C:
 				}
+			}
+		}()
+		// Warm up the reference data in the background so the first scheduled
+		// run does not spend its request timeout on the initial download.
+		go func() {
+			loadCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			if _, err := h.loadIntelligenceDetector(loadCtx); err != nil && ctx.Err() == nil {
+				log.Printf("降智检测参考数据预加载失败（将在检测时重试）: %v", err)
 			}
 		}()
 	})
@@ -90,38 +101,141 @@ func (h *Handler) intelligenceTick(ctx context.Context) error {
 // intelligenceQuotaHold reports whether a detector request to account would
 // only be rejected for rate-limit or quota reasons, and when that should end.
 func (h *Handler) intelligenceQuotaHold(account *auth.Account, model string) (time.Time, bool) {
+	if account == nil {
+		return time.Time{}, false
+	}
 	return account.IntelligenceCheckQuotaHold(model, proxy.DispatchPolicyForModel(model), time.Now())
 }
 
+func (h *Handler) loadIntelligenceDetector(ctx context.Context) (ic.Detector, error) {
+	if h.intelligenceDetector != nil {
+		return h.intelligenceDetector(ctx)
+	}
+	return ic.LoadDetector(ctx)
+}
+
 func (h *Handler) runIntelligenceCheck(parent context.Context, run database.IntelligenceCheckRun, account *auth.Account) {
-	ctx, cancel := context.WithTimeout(parent, time.Duration(run.Settings.TimeoutSeconds)*time.Second)
-	result := intelligenceExecution{}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(parent, time.Duration(ic.RunLeaseSeconds(run.Settings))*time.Second)
+	var interrupted bool
+	var fatalError string
 	if h.db != nil {
 		if err := h.db.ValidateIntelligenceCheckAccountSettings(ctx, run.Settings, run.Channel, run.AccountID); err != nil {
-			result.Error = "配置错误：" + err.Error()
-			result.Interrupted = true
+			fatalError = "配置错误：" + err.Error()
+			interrupted = true
 		}
 	}
 	// A rate-limited or exhausted account says nothing about model quality, so
 	// neither outcome below is graded. An automatic check that was queued before
 	// the limit was known is not sent; an explicit manual check still is.
-	if result.Error == "" && run.Source == "automatic" {
+	if fatalError == "" && run.Source == "automatic" {
 		if _, held := h.intelligenceQuotaHold(account, run.Model); held {
-			result.Error = "账号限流或额度耗尽，已跳过本次自动检测"
-			result.Interrupted = true
+			fatalError = "账号限流或额度耗尽，已跳过本次自动检测"
+			interrupted = true
 		}
 	}
-	if result.Error == "" {
-		result = h.executeIntelligenceCheck(ctx, account, run.Model, run.ReasoningEffort, run.Question.Prompt)
-		if result.Error != "" && !result.Interrupted && !result.CredentialRejected {
-			if _, held := h.intelligenceQuotaHold(account, run.Model); held {
-				result.Error = "账号限流或额度耗尽，本次检测不计入结果：" + result.Error
-				result.Interrupted = true
+	var detector ic.Detector
+	var challenges []lmfpd.Challenge
+	var samples []ic.SampleResult
+	if fatalError == "" && !interrupted {
+		var err error
+		detector, err = h.loadIntelligenceDetector(ctx)
+		if err != nil {
+			fatalError = err.Error()
+		} else {
+			challenges, err = detector.GenerateChallenges(ic.SamplesPerRun)
+			if err != nil {
+				fatalError = "指纹挑战生成失败: " + err.Error()
 			}
 		}
 	}
+	if fatalError == "" && !interrupted && len(challenges) > 0 {
+		samples = make([]ic.SampleResult, len(challenges))
+		var wg sync.WaitGroup
+		for index, challenge := range challenges {
+			index, challenge := index, challenge
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				samples[index] = h.runIntelligenceSample(ctx, account, run, index, challenge)
+			}()
+		}
+		wg.Wait()
+	}
 	cancel()
-	observation := ic.Observation{CredentialRejected: result.CredentialRejected, Interrupted: result.Interrupted, Output: result.Output, Error: result.Error, Complete: result.Complete, DurationMS: result.DurationMS, InputTokens: int64(result.InputTokens), OutputTokens: int64(result.OutputTokens), ReasoningTokens: int64(result.ReasoningTokens), ResponseModel: result.ResponseModel, EffectiveContext: result.EffectiveContext}
+
+	interruptErr, transportErr := "", ""
+	credentialRejected := false
+	allAccepted := len(samples) == len(challenges) && len(samples) > 0
+	var inputTokens, outputTokens, reasoningTokens, cachedTokens int64
+	for _, s := range samples {
+		if s.CredentialRejected {
+			credentialRejected = true
+		}
+		if s.State == "interrupted" && interruptErr == "" {
+			interruptErr = s.Error
+			if interruptErr == "" {
+				interruptErr = "检测被中断"
+			}
+		}
+		if (s.State == "error" || s.State == "cancelled") && transportErr == "" {
+			transportErr = s.Error
+			if transportErr == "" {
+				transportErr = "样本请求失败"
+			}
+		}
+		if !s.Accepted {
+			allAccepted = false
+		}
+		inputTokens += s.InputTokens
+		outputTokens += s.OutputTokens
+		reasoningTokens += s.ReasoningTokens
+		cachedTokens += s.CachedTokens
+	}
+	if interruptErr != "" {
+		interrupted = true
+		if fatalError == "" {
+			fatalError = interruptErr
+		}
+	} else if transportErr != "" && fatalError == "" {
+		fatalError = "部分样本请求失败：" + transportErr
+	}
+	observation := ic.Observation{
+		CredentialRejected: credentialRejected,
+		Interrupted:        interrupted,
+		Error:              fatalError,
+		Complete:           allAccepted && fatalError == "",
+		DurationMS:         time.Since(started).Milliseconds(),
+		InputTokens:        inputTokens,
+		OutputTokens:       outputTokens,
+		ReasoningTokens:    reasoningTokens,
+		Challenges:         challenges,
+		Samples:            samples,
+	}
+	if detector != nil {
+		observation.DetectorBuiltAt = detector.BuiltAt()
+	}
+	if detector != nil && !interrupted && len(samples) > 0 {
+		outputs := make([]lmfpd.Output, len(samples))
+		for i, s := range samples {
+			text := ""
+			if s.Accepted {
+				text = s.Output
+			}
+			outputs[i] = lmfpd.Output{Text: text, ExpectedCount: s.ExpectedCount}
+		}
+		analysis, err := detector.Analyze(outputs, false)
+		if err != nil {
+			if observation.Error == "" {
+				observation.Error = "指纹评分失败: " + err.Error()
+			}
+		} else if analysis != nil {
+			observation.Analysis = analysis
+			observation.Prediction = analysis.Prediction
+			observation.Probability = analysis.Probability
+			observation.Decision = analysis.Decision
+		}
+	}
 	if parent.Err() != nil {
 		observation.Interrupted = true
 		observation.Error = "服务关闭，检测已中断"
@@ -140,4 +254,104 @@ func (h *Handler) runIntelligenceCheck(parent context.Context, run database.Inte
 		}
 		h.invalidateAccountSnapshotCaches()
 	}
+}
+
+// runIntelligenceSample sends one dubias challenge and retries once when the
+// reply is missing, failed, or below dubias's minimum valid-number threshold.
+func (h *Handler) runIntelligenceSample(ctx context.Context, account *auth.Account, run database.IntelligenceCheckRun, index int, challenge lmfpd.Challenge) ic.SampleResult {
+	result := ic.SampleResult{Index: index, ChallengeID: challenge.ID, ExpectedCount: challenge.ExpectedCount, State: "error"}
+	for attempt := 1; attempt <= ic.AttemptsPerSample; attempt++ {
+		if ctx.Err() != nil {
+			result.State = "cancelled"
+			result.Error = "检测已取消"
+			return result
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(run.Settings.TimeoutSeconds)*time.Second)
+		execution := h.executeIntelligenceCheck(reqCtx, account, run.Model, run.ReasoningEffort, challenge.Prompt)
+		cancel()
+		parsed, minimum, accepted := ic.ParseSample(execution.Output, challenge.ExpectedCount)
+		attemptResult := ic.SampleAttempt{
+			Attempt: attempt, DurationMS: execution.DurationMS, ParsedNumbers: parsed, MinimumNumbers: minimum,
+			Accepted: accepted, ResponseModel: execution.ResponseModel, Error: execution.Error,
+			InputTokens: int64(execution.InputTokens), OutputTokens: int64(execution.OutputTokens),
+			ReasoningTokens: int64(execution.ReasoningTokens), CachedTokens: int64(execution.CachedTokens),
+		}
+		switch {
+		case execution.Interrupted:
+			attemptResult.State = "interrupted"
+		case execution.Error != "" || !execution.Complete:
+			attemptResult.State = "error"
+			if attemptResult.Error == "" {
+				attemptResult.Error = "上游未返回完整响应"
+			}
+		case !accepted:
+			attemptResult.State = "invalid"
+			attemptResult.Error = "有效数字不足"
+		default:
+			attemptResult.State = "complete"
+		}
+		result.Attempts = append(result.Attempts, attemptResult)
+		result.DurationMS += execution.DurationMS
+		result.ParsedNumbers, result.MinimumNumbers = parsed, minimum
+		result.InputTokens += int64(execution.InputTokens)
+		result.OutputTokens += int64(execution.OutputTokens)
+		result.ReasoningTokens += int64(execution.ReasoningTokens)
+		result.CachedTokens += int64(execution.CachedTokens)
+		if execution.ResponseModel != "" {
+			result.ResponseModel = execution.ResponseModel
+		}
+		if execution.Output != "" {
+			result.Output = execution.Output
+		}
+		if attemptResult.State == "complete" {
+			result.State = "complete"
+			result.Accepted = true
+			result.Error = ""
+			return result
+		}
+		result.Error = attemptResult.Error
+		if execution.CredentialRejected {
+			result.CredentialRejected = true
+		}
+		if execution.Interrupted {
+			result.State = "interrupted"
+			if result.Error == "" {
+				result.Error = "检测被中断"
+			}
+			return result
+		}
+		if execution.CredentialRejected {
+			// Preserve the existing credential-generation block: the result is
+			// graded as an error, never as degradation, and is not retried.
+			result.State = "error"
+			if result.Error == "" {
+				result.Error = "凭据被上游拒绝"
+			}
+			return result
+		}
+		if execution.Error != "" && account != nil {
+			if _, held := h.intelligenceQuotaHold(account, run.Model); held {
+				result.State = "interrupted"
+				result.Error = "账号限流或额度耗尽，本次检测不计入结果：" + execution.Error
+				return result
+			}
+		}
+		if attemptResult.State == "invalid" {
+			result.State = "invalid"
+		} else {
+			result.State = "error"
+		}
+		if attempt < ic.AttemptsPerSample {
+			timer := time.NewTimer(ic.RetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				result.State = "cancelled"
+				result.Error = "检测已取消"
+				return result
+			case <-timer.C:
+			}
+		}
+	}
+	return result
 }

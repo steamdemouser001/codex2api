@@ -69,7 +69,7 @@ func TestIntelligenceCheckManualGroupOwnershipIntents(t *testing.T) {
 			if !edit.enabled && a.OwnedAction != "pause" || edit.enabled && a.OwnedAction != "" {
 				t.Fatal(a)
 			}
-			if _, e = db.FinishIntelligenceCheck(ctx, run.ID, "worker", ic.Observation{Complete: true, Output: "21"}, now.Add(61*time.Second)); e != nil {
+			if _, e = db.FinishIntelligenceCheck(ctx, run.ID, "worker", fingerprintedObservation("21"), now.Add(61*time.Second)); e != nil {
 				t.Fatal(e)
 			}
 			paused, _ := db.IsIntelligenceCheckPaused(ctx, id)
@@ -190,6 +190,7 @@ func TestIntelligenceCheckClaudeSnapshotEffort(t *testing.T) {
 	}
 }
 func TestIntelligenceCheckQuestionRotationAfterDisablingEarlierQuestion(t *testing.T) {
+	// Legacy question settings remain accepted but no longer select or rotate prompts.
 	db := intelligenceDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -200,33 +201,22 @@ func TestIntelligenceCheckQuestionRotationAfterDisablingEarlierQuestion(t *testi
 	for _, name := range []string{"A", "B", "C"} {
 		q.ID = name
 		q.Name = name
+		q.Enabled = false
 		s.Questions = append(s.Questions, q)
 	}
+	s.Enabled = true
 	s, e := db.SaveIntelligenceCheckSettings(ctx, s)
 	if e != nil {
 		t.Fatal(e)
 	}
-	first := intelligenceRun(t, db, id, now, "21")
-	if first.Question.ID != "A" {
-		t.Fatal(first.Question)
-	}
-	s.Questions[0].Enabled = false
-	s, e = db.SaveIntelligenceCheckSettings(ctx, s)
-	if e != nil {
-		t.Fatal(e)
-	}
-	second := intelligenceRun(t, db, id, now.Add(time.Minute), "21")
-	if second.Question.ID != "B" {
-		t.Fatal("disabled A caused next B to be skipped", second.Question)
-	}
-	s.Questions[0].Enabled = true
-	s.Questions = append(s.Questions[:1], s.Questions[2])
-	if _, e = db.SaveIntelligenceCheckSettings(ctx, s); e != nil {
-		t.Fatal(e)
-	}
-	third := intelligenceRun(t, db, id, now.Add(2*time.Minute), "21")
-	if third.Question.ID != "C" {
-		t.Fatal(third.Question)
+	for i := range 3 {
+		run := intelligenceRun(t, db, id, now.Add(time.Duration(i)*time.Minute), "21")
+		if run.Question.ID != "" || len(run.Settings.Questions) != 0 {
+			t.Fatalf("legacy question remained active: %+v", run.Question)
+		}
+		if run.Status != "normal" {
+			t.Fatalf("run without enabled questions did not complete: %s", run.Status)
+		}
 	}
 }
 func TestIntelligenceCheckRestoreSkipsChangedGroupChannel(t *testing.T) {
@@ -296,7 +286,7 @@ func TestIntelligenceCheckPendingRecoveryIgnoresNewTargetRemoval(t *testing.T) {
 	if e != nil || r == nil {
 		t.Fatal(r, e)
 	}
-	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "21"}, now.Add(601*time.Second)); e != nil || !ok {
+	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("21"), now.Add(601*time.Second)); e != nil || !ok {
 		t.Fatal(ok, e)
 	}
 	groups, e := db.GetAccountGroupIDs(ctx, id)
@@ -381,8 +371,8 @@ func TestIntelligenceCheckRunSnapshotOmitsUnrelatedQuestionBank(t *testing.T) {
 		t.Fatal(e)
 	}
 	run, e := db.GetIntelligenceCheckRun(ctx, ids[0])
-	if e != nil || len(run.Settings.Questions) != 0 || run.Question.ID != "candy" {
-		t.Fatal("snapshot includes unrelated questions", len(run.Settings.Questions), e)
+	if e != nil || len(run.Settings.Questions) != 0 || run.Question.ID != "" {
+		t.Fatal("snapshot includes legacy questions", len(run.Settings.Questions), run.Question.ID, e)
 	}
 	var raw string
 	if e = db.conn.QueryRowContext(ctx, `SELECT run_json FROM intelligence_check_runs WHERE id=$1`, ids[0]).Scan(&raw); e != nil || strings.Contains(raw, other.Prompt) {

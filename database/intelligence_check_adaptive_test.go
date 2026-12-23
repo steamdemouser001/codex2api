@@ -40,8 +40,8 @@ func TestIntelligenceCheckAdaptiveLifecycle(t *testing.T) {
 		now = now.Add(time.Minute)
 		return accounts[0]
 	}
-	bad := ic.Observation{Complete: true, Output: "22", DurationMS: 1}
-	good := ic.Observation{Complete: true, Output: "21", DurationMS: 1}
+	bad := fingerprintedObservation("22")
+	good := fingerprintedObservation("21")
 	a := run(bad)
 	if !a.QualityPaused || a.NextIntervalSeconds != 1800 {
 		t.Fatal(a)

@@ -95,7 +95,7 @@ func TestIntelligenceCheckStaleAutomaticTiming(t *testing.T) {
 					t.Fatal(n, err)
 				}
 			} else {
-				ok, err := db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "wrong"}, finish)
+				ok, err := db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("wrong"), finish)
 				if err != nil || !ok {
 					t.Fatal(ok, err)
 				}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	ic "github.com/codex2api/internal/intelligencecheck"
+	"github.com/codex2api/internal/lmfpd"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +15,20 @@ import (
 	"testing"
 	"time"
 )
+
+// fingerprintedObservation returns a calibrated dubias result above or below
+// the default 0.75 threshold, matching the old pass/fail helpers.
+func fingerprintedObservation(text string) ic.Observation {
+	probability := 0.95
+	if text != "21" && text != "84" {
+		probability = 0.25
+	}
+	return ic.Observation{
+		Complete: true, DurationMS: 1, Output: text, Prediction: "gpt-6-astra",
+		Decision: "scored", Probability: &probability,
+		Analysis: &lmfpd.Analysis{Decision: "scored", Prediction: "gpt-6-astra", Probability: &probability},
+	}
+}
 
 func intelligenceDB(t *testing.T) *DB {
 	t.Helper()
@@ -67,7 +82,7 @@ func intelligenceRun(t *testing.T, db *DB, id int64, now time.Time, out string) 
 	if e != nil || run == nil {
 		t.Fatalf("claim %v %v", run, e)
 	}
-	ok, e := db.FinishIntelligenceCheck(ctx, run.ID, "worker", ic.Observation{Complete: true, Output: out, DurationMS: 1}, now.Add(time.Second))
+	ok, e := db.FinishIntelligenceCheck(ctx, run.ID, "worker", fingerprintedObservation(out), now.Add(time.Second))
 	if e != nil || !ok {
 		t.Fatalf("finish %v %v", ok, e)
 	}
@@ -77,7 +92,7 @@ func TestIntelligenceCheckSettingsAndMigration(t *testing.T) {
 	db := intelligenceDB(t)
 	ctx := context.Background()
 	s, e := db.GetIntelligenceCheckSettings(ctx)
-	if e != nil || s.Enabled || s.Questions[0].ExpectedAnswer != "21" {
+	if e != nil || s.Enabled || s.ConfidenceThreshold != ic.DefaultConfidenceThreshold || s.Questions[0].ExpectedAnswer != "21" {
 		t.Fatal(s, e)
 	}
 	if e = db.ensureIntelligenceCheckSchema(ctx); e != nil {
@@ -155,7 +170,7 @@ func TestIntelligenceCheckClaimDedupLeaseAndRetention(t *testing.T) {
 	if e != nil || n != 1 {
 		t.Fatal(n, e)
 	}
-	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "21"}, now.Add(3*time.Second)); e != nil || ok {
+	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("21"), now.Add(3*time.Second)); e != nil || ok {
 		t.Fatal(ok, e)
 	}
 	r, e = db.ClaimIntelligenceCheck(ctx, "worker", now.Add(3*time.Second), time.Minute)
@@ -172,18 +187,18 @@ func TestIntelligenceCheckClaimDedupLeaseAndRetention(t *testing.T) {
 	if e != nil || r == nil {
 		t.Fatal(r, e)
 	}
-	ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "21"}, now.Add(11*time.Second))
+	ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("21"), now.Add(11*time.Second))
 	if e != nil || !ok {
 		t.Fatal(ok, e)
 	}
-	if ok, e = db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "29"}, now.Add(12*time.Second)); e != nil || ok {
+	if ok, e = db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("29"), now.Add(12*time.Second)); e != nil || ok {
 		t.Fatal(ok, e)
 	}
 	for i := 0; i < 4; i++ {
 		intelligenceRun(t, db, a, now.Add(time.Duration(i+20)*time.Second), "21")
 	}
 	runs, total, e := db.ListIntelligenceCheckRuns(ctx, IntelligenceCheckRunFilter{AccountID: a})
-	if e != nil || total != 2 || len(runs) != 2 || runs[0].Question.ID == runs[1].Question.ID {
+	if e != nil || total != 2 || len(runs) != 2 || runs[0].Prediction != "gpt-6-astra" || runs[0].DurationMS != 1 {
 		t.Fatal(runs, total, e)
 	}
 }
@@ -211,7 +226,7 @@ func TestIntelligenceCheckOwnershipManualAndConfig(t *testing.T) {
 	db.EnqueueIntelligenceChecks(ctx, []int64{id}, now.Add(time.Minute))
 	r, _ := db.ClaimIntelligenceCheck(ctx, "worker", now.Add(time.Minute), time.Minute)
 	db.SetAccountEnabled(ctx, id, false)
-	db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "29"}, now.Add(61*time.Second))
+	db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("29"), now.Add(61*time.Second))
 	paused, _ = db.IsIntelligenceCheckPaused(ctx, id)
 	if paused {
 		t.Fatal("stale manual revision applied")
@@ -221,7 +236,7 @@ func TestIntelligenceCheckOwnershipManualAndConfig(t *testing.T) {
 	r, _ = db.ClaimIntelligenceCheck(ctx, "worker", now.Add(2*time.Minute), time.Minute)
 	s.IntervalSeconds++
 	db.SaveIntelligenceCheckSettings(ctx, s)
-	db.FinishIntelligenceCheck(ctx, r.ID, "worker", ic.Observation{Complete: true, Output: "29"}, now.Add(121*time.Second))
+	db.FinishIntelligenceCheck(ctx, r.ID, "worker", fingerprintedObservation("29"), now.Add(121*time.Second))
 	paused, _ = db.IsIntelligenceCheckPaused(ctx, id)
 	if paused {
 		t.Fatal("stale config applied")
@@ -322,10 +337,10 @@ func TestIntelligenceCheckDueFiltersBarsAndDisabledPause(t *testing.T) {
 	if e != nil || r == nil {
 		t.Fatal(r, e)
 	}
-	if r.LeaseUntil < now.Add(time.Duration(r.Settings.TimeoutSeconds+30)*time.Second).UnixMilli() {
+	if r.LeaseUntil < now.Add(time.Duration(ic.RunLeaseSeconds(r.Settings))*time.Second).UnixMilli() {
 		t.Fatal("lease too short for frozen timeout")
 	}
-	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "owner", ic.Observation{Complete: true, Output: "29"}, now.Add(time.Second)); e != nil || !ok {
+	if ok, e := db.FinishIntelligenceCheck(ctx, r.ID, "owner", fingerprintedObservation("29"), now.Add(time.Second)); e != nil || !ok {
 		t.Fatal(ok, e)
 	}
 	s.Action = "none"

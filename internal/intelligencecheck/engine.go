@@ -5,6 +5,7 @@ package intelligencecheck
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/codex2api/internal/lmfpd"
 	"golang.org/x/text/unicode/norm"
 	"regexp"
 	"strings"
@@ -24,6 +25,7 @@ type Settings struct {
 	AntigravityModelSupplied bool            `json:"-"`
 	KiroModelSupplied        bool            `json:"-"`
 	OpenCodeModelSupplied    bool            `json:"-"`
+	ConfidenceThresholdSet   bool            `json:"-"`
 	Channels                 map[string]bool `json:"channels,omitempty"`
 	GrokModel                string          `json:"grok_model,omitempty"`
 	AntigravityModel         string          `json:"antigravity_model,omitempty"`
@@ -50,7 +52,13 @@ type Settings struct {
 	DegradeThreshold         int             `json:"degrade_threshold"`
 	RecoverThreshold         int             `json:"recover_threshold"`
 	TargetGroupID            int64           `json:"target_group_id"`
-	Questions                []Question      `json:"questions"`
+	// ConfidenceThreshold is the dubias closed-set probability required for a
+	// normal result. Older settings without the field inherit the default.
+	ConfidenceThreshold float64 `json:"confidence_threshold"`
+	// Questions and JudgeMode are retained for older API clients and stored
+	// settings, but the fingerprint check no longer uses them.
+	Questions []Question `json:"questions"`
+	JudgeMode string     `json:"judge_mode"`
 }
 
 // UnmarshalJSON distinguishes an explicitly cleared model from an older client's omitted field.
@@ -68,6 +76,10 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	_, decoded.AntigravityModelSupplied = fields["antigravity_model"]
 	_, decoded.KiroModelSupplied = fields["kiro_model"]
 	_, decoded.OpenCodeModelSupplied = fields["opencode_model"]
+	_, decoded.ConfidenceThresholdSet = fields["confidence_threshold"]
+	if !decoded.ConfidenceThresholdSet {
+		decoded.ConfidenceThreshold = DefaultConfidenceThreshold
+	}
 	*s = Settings(decoded)
 	return nil
 }
@@ -91,13 +103,17 @@ const DefaultKiroModel = "claude-sonnet-4.6"
 // DefaultOpenCodeModel is a default reasoning-capable OpenCode model for quality checks.
 const DefaultOpenCodeModel = "glm-5.3"
 
+// DefaultConfidenceThreshold is the default dubias probability required to
+// treat a calibrated fingerprint result as normal.
+const DefaultConfidenceThreshold = 0.75
+
 // CandyPrompt is the built-in reasoning check. Keep the no-tools/no-network
 // constraint: the question is public, so a browsing model could otherwise look
 // up the published answer instead of reasoning through it.
 const CandyPrompt = "不允许调用工具和联网。在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状，分别为圆形和五角星形，不同的形状靠手感可以分辨，现已知苹果味圆形有7颗、苹果味五角星形有7颗、桃子味圆形有9颗、桃子味五角星形有6颗、西瓜味圆形有8颗、西瓜味五角星形有4颗，参赛者需要在活动前决定摸出的糖果数目，那么最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖，同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求，最终只回复数字结果。"
 
 func DefaultSettings() Settings {
-	return Settings{PauseInitialSeconds: 1800, PauseMaxSeconds: 172800, RecoveryInitialSeconds: 300, RecoveryMinSeconds: 120, Revision: 1, GPTModel: "gpt-6-astra", ClaudeModel: "claude-sonnet-4-6", ReasoningEffort: "high", JudgeMode: "answer", IntervalSeconds: 300, RetrySeconds: 60, TimeoutSeconds: 180, Concurrency: 4, Retention: 200, NewAccountsEnabled: true, Action: "none", DegradeThreshold: 2, RecoverThreshold: 1, Questions: []Question{{ID: "candy", Name: "糖果配对", Prompt: CandyPrompt, ExpectedAnswer: "21", MatchMode: "exact", MaxDurationMS: 20000, Enabled: true}}}
+	return Settings{ConfidenceThreshold: DefaultConfidenceThreshold, PauseInitialSeconds: 1800, PauseMaxSeconds: 172800, RecoveryInitialSeconds: 300, RecoveryMinSeconds: 120, Revision: 1, GPTModel: "gpt-6-astra", ClaudeModel: "claude-sonnet-4-6", ReasoningEffort: "high", JudgeMode: "answer", IntervalSeconds: 300, RetrySeconds: 60, TimeoutSeconds: 180, Concurrency: 4, Retention: 200, NewAccountsEnabled: true, Action: "none", DegradeThreshold: 2, RecoverThreshold: 1, Questions: []Question{{ID: "candy", Name: "糖果配对", Prompt: CandyPrompt, ExpectedAnswer: "21", MatchMode: "exact", MaxDurationMS: 20000, Enabled: true}}}
 }
 
 // ChannelEnabled reports whether automatic checks include this account source.
@@ -169,10 +185,8 @@ func ValidateSettings(s Settings) error {
 	default:
 		return fmt.Errorf("invalid reasoning effort")
 	}
-	switch s.JudgeMode {
-	case "answer", "latency", "both":
-	default:
-		return fmt.Errorf("invalid judge mode")
+	if s.ConfidenceThreshold < 0 || s.ConfidenceThreshold > 1 {
+		return fmt.Errorf("confidence threshold must be between 0 and 1")
 	}
 	switch s.Action {
 	case "none", "pause":
@@ -190,7 +204,6 @@ func ValidateSettings(s Settings) error {
 		return fmt.Errorf("too many questions")
 	}
 	seen := map[string]bool{}
-	enabled := 0
 	for _, q := range s.Questions {
 		if q.ID == "" || len(q.ID) > 100 || seen[q.ID] {
 			return fmt.Errorf("question ID must be unique and nonempty")
@@ -211,12 +224,6 @@ func ValidateSettings(s Settings) error {
 		default:
 			return fmt.Errorf("invalid match mode")
 		}
-		if q.Enabled {
-			enabled++
-		}
-	}
-	if s.Enabled && enabled == 0 {
-		return fmt.Errorf("automatic checks need an enabled question")
 	}
 	return nil
 }
@@ -233,6 +240,14 @@ type Observation struct {
 	ReasoningTokens    int64             `json:"reasoning_tokens"`
 	ResponseModel      string            `json:"response_model"`
 	EffectiveContext   map[string]string `json:"effective_context,omitempty"`
+	// Fingerprint check results (dubias mechanism).
+	Challenges      []lmfpd.Challenge `json:"challenges,omitempty"`
+	Samples         []SampleResult    `json:"samples,omitempty"`
+	Analysis        *lmfpd.Analysis   `json:"analysis,omitempty"`
+	Prediction      string            `json:"prediction,omitempty"`
+	Probability     *float64          `json:"probability,omitempty"`
+	Decision        string            `json:"decision,omitempty"`
+	DetectorBuiltAt string            `json:"detector_built_at,omitempty"`
 }
 type Result struct {
 	Status        string `json:"status"`
