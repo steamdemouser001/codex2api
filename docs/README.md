@@ -51,7 +51,7 @@ Codex、Claude、Grok 与 OpenCode 的接口及配置已整合在 [API 文档](A
 | [持久化生图任务队列](IMAGE_JOB_QUEUE.md) | `IMAGE_JOB_WORKERS` 固定并发队列、重启恢复与兼容说明 |
 | [图片结果存储设计](IMAGE_RESULT_STORAGE.md) | 生图工作台与异步任务产物的落盘、签名代理与清理机制 |
 | [图片存储维护指南](IMAGE_STORAGE_MAINTENANCE.md) | 图库目录容量规划、备份与日常维护操作 |
-| [降智检测 (Intelligence Check)](INTELLIGENCE_CHECK.md) | Codex / Claude 自动化质量巡检、判定模式与自动处置策略 |
+| [降智检测 (Intelligence Check)](INTELLIGENCE_CHECK.md) | 固定账号 dubias 模型指纹检测、闭集概率判定与自动处置策略 |
 | [自适应降智检测退避](INTELLIGENCE_BACKOFF.md) | 可配置上限的指数退避、恢复加速与复发记忆状态迁移规则 |
 
 ---

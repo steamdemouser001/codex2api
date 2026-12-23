@@ -16,7 +16,7 @@
   - [Token 估算与上下文压缩](#token-估算与上下文压缩)
 - [管理 API](#管理-api)
   - [统计接口](#统计接口)
-  - [降智检测](#降智检测) — 固定账号检测、自动处置、自适应退避与逐次历史
+  - [降智检测](#降智检测) — 固定账号指纹检测、自动处置、自适应退避与逐次历史
   - [账号管理](#账号管理) — 添加 RT / AT 账号、批量导入、导出、迁移
   - [Claude 凭据与原生 Messages](#claude-凭据与原生-messages) — 导入、采样、模型与指纹配置
   - [Antigravity 凭据与状态管理](#antigravity-凭据与状态管理) — 凭据导出、脱敏状态与能力探测
@@ -760,13 +760,13 @@ Codex 的流式 remote compact v2（`POST /v1/responses`，`stream:true`，`inpu
 
 ### 降智检测
 
-管理页面为 `/admin/intelligence-check`。接口沿用 Admin Secret 鉴权；完整配置、
-判定及自动处置说明见 [降智检测](INTELLIGENCE_CHECK.md)。
+管理页面为 `/admin/intelligence-check`。接口沿用 Admin Secret 鉴权；完整机制
+（dubias 模型指纹、闭集概率与置信度判定）、配置及自动处置说明见 [降智检测](INTELLIGENCE_CHECK.md)。
 
 | 方法 | 路径 | 请求与响应 |
 | --- | --- | --- |
-| GET | `/api/admin/intelligence-check/settings` | 返回当前配置和题库，含 `revision` |
-| PUT | `/api/admin/intelligence-check/settings` | 提交完整配置及读取到的 `revision`；返回新配置，版本冲突为 409 |
+| GET | `/api/admin/intelligence-check/settings` | 返回当前配置，含 `revision`、`confidence_threshold`，以及兼容保留的 `questions` / `judge_mode` |
+| PUT | `/api/admin/intelligence-check/settings` | 提交完整配置及读取到的 `revision`；返回新配置，版本冲突为 409；省略 `confidence_threshold` 按默认值 `0.75` 保存，超出 0–1 或非数值返回 400 |
 | GET | `/api/admin/intelligence-check/accounts` | 分页账号状态；支持 `account_id`、`search`、`channel`、`status` 筛选 |
 | PATCH | `/api/admin/intelligence-check/accounts` | `{ "account_ids": [1], "enabled": true }`，返回 `{ "updated": 1 }` |
 | POST | `/api/admin/intelligence-check/runs` | `{ "account_ids": [1] }`，返回 202 和 `{ "runs": [...] }`；同账号已有活动任务时复用 |
@@ -777,14 +777,51 @@ Codex 的流式 remote compact v2（`POST /v1/responses`，`stream:true`，`inpu
 分页使用 `page`（默认 1）和 `page_size`（默认 20，最多 100），响应为
 `{ "items": [...], "total": 0, "page": 1, "page_size": 20 }`。
 账号开关及手动检测每次最多提交 200 个账号，状态条每次最多读取 500 个账号。
-`channel` 使用 `codex` 或 `claude`。任务 `status` 为 `queued`、`running`、
-`normal`、`degraded`、`error`、`interrupted`；未检测账号的 `latest_status` 为 `unknown`。
+`channel` 使用 `codex`、`claude`、`grok`、`antigravity`、`kiro` 或 `opencode`。
+任务 `status` 为 `queued`、`running`、`normal`、`degraded`、`error`、`interrupted`；
+未检测账号的 `latest_status` 为 `unknown`。
 
-任务详情包含配置版本、题目快照、请求及响应模型、推理强度、判定模式、最终输出、
-耗时、token 用量、错误、发起来源及自动处置。`source` 为 `manual` 或 `automatic`，
-时间使用 RFC3339。状态条只返回最近 20 条终态摘要及 `enabled`、`quality_paused`、
-`action`，存在运行中或当前可执行的排队任务时附带 `active_run_id` 和 `active_status`。
-关闭自动检测后，不可执行的自动排队任务不占用按钮的活动状态，仍可提交手动检测。
+配置字段中，`confidence_threshold`（范围 0–1，默认 `0.75`）是判定 `normal` 所需的
+dubias 闭集概率阈值；`questions` 与 `judge_mode` 仅兼容保留，不参与挑战生成或判定。
+其余字段（来源开关、各渠道模型、间隔、超时、并发、保留、处置阈值、目标分组及
+自适应退避）见 [降智检测](INTELLIGENCE_CHECK.md#启用和配置) 与
+[自适应降智检测](INTELLIGENCE_BACKOFF.md)。
+
+任务详情包含配置版本、请求及响应模型、推理强度、发起来源、最终输出、耗时、
+token 用量、执行上下文、错误、自动处置以及指纹检测字段：
+
+- `challenges`：本轮挑战，包含 `id`、`expected_count`、`prompt`；
+- `samples`：每个样本的 `index`、`challenge_id`、`expected_count`、`state`、
+  `output`、`parsed_numbers`、`minimum_numbers`、`accepted`、`duration_ms`、
+  `response_model`、`error`、`attempts` 及 token 用量；每个样本保留自己的
+  `output`、`response_model` 和 token 用量；`attempts` 记录每次尝试的 `attempt`、
+  `state`、`duration_ms`、`parsed_numbers`、`minimum_numbers`、`accepted`、
+  `response_model`、`error`、token 用量及可选的 `effective_context`；
+- `analysis`：dubias 完整评分结果，含 `decision`、`prediction`、
+  `prediction_name`、`family_prediction`、`family_prediction_name`、`results`、
+  `ranking_score`、`probability`、`probability_status`、`probability_scope`、
+  `calibration`、`used_outputs`、`diagnostics`、`sequence`、`method`、
+  `model_version`、`evidence`；
+- 顶层字段：`prediction`、`probability`、`decision`、`detector_built_at`、
+  `output`、`response_model`、token 用量和 `effective_context`。
+
+顶层汇总规则：`input_tokens` / `output_tokens` / `reasoning_tokens` /
+`cached_tokens` 为各样本对应字段之和（`cached_tokens` 为各
+`sample.cached_tokens` 之和）；`response_model` 按样本顺序取首个非空值；
+`output` 将各样本非空 `output` 以 `"\n\n"` 连接；`effective_context` 按样本和
+尝试顺序取首个非空 `attempt.effective_context`。
+
+`normal` 表示 `decision=scored` 且校准后的 `probability >= confidence_threshold`；
+`degraded` 表示 `scored` 但低于阈值或缺少校准，或 `decision` 为 `partial`、
+`not_model`、`unscorable`；`error` 与 `interrupted` 不计入降智。旧字段
+`judge_mode`、`question`、`answer_passed`、`latency_passed` 仍返回以兼容旧客户端，
+但不再参与判定；运行配置快照中的 `settings.questions` 为空。
+
+`source` 为 `manual` 或 `automatic`，时间使用 RFC3339。状态条只返回最近 20 条终态
+摘要（含 `prediction`、`probability`、`duration_ms`、`completed_at`，并保留兼容列
+`question_name`）及 `enabled`、`quality_paused`、`action`，存在运行中或当前可执行的
+排队任务时附带 `active_run_id` 和 `active_status`。关闭自动检测后，不可执行的自动
+排队任务不占用按钮的活动状态，仍可提交手动检测。
 
 #### 自适应降智检测配置
 

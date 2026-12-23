@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Switch Intelligence Check to dubias model fingerprint grading.** Each round now generates three randomized number-sequence challenges, scores the replies against dubias reference data, and marks a result `normal` only when the calibrated closed-set probability reaches the new `confidence_threshold` (default `0.75`, range 0–1). Partial, unscorable, non-model, and uncalibrated results are `degraded`, while request failures and interruptions remain neutral. Legacy `questions` and `judge_mode` settings are still accepted for compatibility but no longer affect prompts or grading. Reference data is loaded from dubias sources or a local directory configured with `DUBIAS_DATA_DIR`; `DUBIAS_CACHE_PATH` overrides the download cache. See `docs/INTELLIGENCE_CHECK.md`. Run records expose top-level `cached_tokens` (sum of samples), the first non-empty `response_model`, non-empty sample outputs joined with `"\n\n"`, and the first non-empty attempt `effective_context`; each attempt also records its optional `effective_context`. The vendored Go SDK is from [Ikaleio/dubias](https://github.com/Ikaleio/dubias) under the MIT License; see `third_party/dubias/NOTICE`.
+
 ## v3.3.1-ip-allowlist - 2026-12-18
 
 ### Features
